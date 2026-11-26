@@ -36,6 +36,30 @@ def test_installer_finds_powershell_without_path(tmp_path, monkeypatch):
     assert cli_update.powershell_exe() == "powershell"
 
 
+def test_darwin_installs_with_install_sh_and_finds_local_bin(tmp_path, monkeypatch):
+    """macOS: Claude's install.sh, then ~/.local/bin/claude (no .exe)."""
+    ran = []
+    monkeypatch.setattr(cli_update, "_run", lambda argv, **kw: ran.append(argv) or types.SimpleNamespace(returncode=0, stdout="", stderr=""))
+    with monkeypatch.context() as m:  # os.name only while no Path is made (pathlib reads it)
+        m.setattr(cli_update.os, "name", "posix")
+        m.setattr(sys, "platform", "darwin")
+        assert cli_update._install_cli() == {"ok": True}
+    assert ran == [["bash", "-lc", "curl -fsSL https://claude.ai/install.sh | bash"]]
+
+    try:
+        import claude_auth
+    except ModuleNotFoundError:  # run without the app on the path: stand in for its which_cli
+        monkeypatch.setitem(sys.modules, "backend.agent.coding_agents.base", types.SimpleNamespace(which_cli=lambda *a: ""))
+        monkeypatch.delitem(sys.modules, "claude_auth", raising=False)
+        import claude_auth
+
+    exe = tmp_path / ".local" / "bin" / "claude"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"\xcf\xfa\xed\xfe")  # Mach-O
+    monkeypatch.setattr(claude_auth.Path, "home", classmethod(lambda cls: tmp_path))
+    assert claude_auth._default_claude_bin() == str(exe.resolve())
+
+
 _ERR = (
     "API Error: 400 Claude Code 2.1.206 does not support this model; "
     "version 2.1.251 or newer is required. Run 'claude update', or update "
