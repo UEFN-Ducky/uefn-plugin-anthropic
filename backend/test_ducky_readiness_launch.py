@@ -166,8 +166,14 @@ def test_cancellation_does_not_start_cli(tmp_path, monkeypatch, launch, session,
     {"type": "ws", "url": "wss://example.invalid/socket"},
 ])
 def test_valid_config_preserves_launch(tmp_path, monkeypatch, launch, session, server):
-    from frontend.settings import PanelSettings
-    from backend.agent.coding_agents.proc_exec import ProcResult
+    try:
+        from backend.plugin_api import PanelSettings
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.settings import PanelSettings
+    try:
+        from backend.plugin_api import ProcResult
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents.proc_exec import ProcResult
 
     monkeypatch.setenv("INDEPENDENT_URL", "https://example.invalid")
     monkeypatch.delenv("INDEPENDENT_UNSET", raising=False)

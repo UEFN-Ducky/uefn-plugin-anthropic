@@ -27,7 +27,10 @@ _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def _core() -> Any:
-    from backend.agent import accounts
+    try:
+        from backend.plugin_api import accounts
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent import accounts
 
     return accounts
 

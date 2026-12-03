@@ -29,13 +29,22 @@ pkg.__path__ = [str(ROOT / "backend")]
 sys.modules[pkg.__name__] = pkg
 a = importlib.import_module(pkg.__name__ + ".claude_code_adapter")
 updater = importlib.import_module(pkg.__name__ + ".cli_update")
-from backend.agent.coding_agents import base, cli_shared
-from backend.agent.coding_agents.proc_exec import ProcResult
+try:
+    from backend.plugin_api import base, cli_shared
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents import base, cli_shared
+try:
+    from backend.plugin_api import ProcResult
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.proc_exec import ProcResult
 
 
 @pytest.fixture
 def launch(tmp_path, monkeypatch):
-    from frontend.settings import PanelSettings
+    try:
+        from backend.plugin_api import PanelSettings
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.settings import PanelSettings
     calls, events = [], []
     resolver = Mock(return_value="mock-claude")
     update = Mock(return_value={"ok": True})
@@ -373,7 +382,10 @@ def historical_classes():
 
 @contextmanager
 def registered_profile(launch, monkeypatch, historical_classes, helper, caps, result_shape):
-    from backend.uefn_plugins.plugin_host import backends as host
+    try:
+        from backend.plugin_api import backends as host
+    except ImportError:  # app older than backend.plugin_api
+        from backend.uefn_plugins.plugin_host import backends as host
     # Other plugin suites deliberately reload the host namespace at collection.
     # Patch the modules the real loader will import, not a stale collected alias.
     host_base = importlib.import_module("backend.agent.coding_agents.base")
@@ -907,8 +919,14 @@ def test_wait_for_ducky_tools_returns_when_daemon_answers(monkeypatch):
 
 @pytest.mark.parametrize("session", ["", "prior-session"])
 def test_cold_server_then_first_claude_tool(launch, monkeypatch, session):
-    from backend.agent.coding_agents import readiness
-    from backend.bridge import shared_mcp
+    try:
+        from backend.plugin_api import readiness
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents import readiness
+    try:
+        from backend.plugin_api import shared_mcp
+    except ImportError:  # app older than backend.plugin_api
+        from backend.bridge import shared_mcp
     now = [0.0]
     monkeypatch.setattr(readiness.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(readiness.time, "sleep", lambda n: now.__setitem__(0, now[0] + n))
@@ -936,7 +954,10 @@ def _permission_mode(launch) -> str:
 
 
 def test_a_chat_that_asks_before_changes_sends_edits_to_the_approval_card(launch, monkeypatch):
-    from backend.tools.panel import permission_prompt as core
+    try:
+        from backend.plugin_api import permission_prompt as core
+    except ImportError:  # app older than backend.plugin_api
+        from backend.tools.panel import permission_prompt as core
     asked = []
     monkeypatch.setattr(core, "claude_permission_mode",
                         lambda conv_id, configured: asked.append((conv_id, configured)) or "default", raising=False)
@@ -948,7 +969,10 @@ def test_a_chat_that_asks_before_changes_sends_edits_to_the_approval_card(launch
 
 
 def test_an_older_ducky_without_chat_modes_keeps_the_settings_mode(launch, monkeypatch):
-    from backend.tools.panel import permission_prompt as core
+    try:
+        from backend.plugin_api import permission_prompt as core
+    except ImportError:  # app older than backend.plugin_api
+        from backend.tools.panel import permission_prompt as core
     monkeypatch.delattr(core, "claude_permission_mode", raising=False)
     assert launch.run(mode="agent").ok
     assert _permission_mode(launch) == "acceptEdits"
@@ -1049,7 +1073,10 @@ sys.stdin.read()  # like the real CLI: exits only on stdin EOF
 
 @pytest.mark.parametrize("size", [10, 200_000])
 def test_turn_ends_within_a_second_of_result_on_a_cli_that_waits_for_eof(launch, monkeypatch, tmp_path, size):
-    from backend.agent.coding_agents import proc_exec
+    try:
+        from backend.plugin_api import proc_exec
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents import proc_exec
 
     script = tmp_path / "fake_claude.py"
     script.write_text(_FAKE_CLI, encoding="utf-8")
@@ -1089,7 +1116,10 @@ sys.exit(0)  # stdin EOF: the adapter closed it after the result
 
 
 def test_stop_sends_the_interrupt_and_the_turn_ends_without_a_kill(launch, monkeypatch, tmp_path):
-    from backend.agent.coding_agents import proc_exec
+    try:
+        from backend.plugin_api import proc_exec
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents import proc_exec
 
     script = tmp_path / "fake_claude.py"
     script.write_text(_INTERRUPTIBLE_CLI, encoding="utf-8")

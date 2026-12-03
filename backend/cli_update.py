@@ -70,7 +70,10 @@ def is_cli_too_old_error(*chunks: str) -> bool:
 
 
 def stamp_path() -> Path:
-    from frontend.settings import default_app_data_dir
+    try:
+        from backend.plugin_api import default_app_data_dir
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.settings import default_app_data_dir
 
     return default_app_data_dir() / "coding_agents" / "claude_cli.json"
 
@@ -99,7 +102,10 @@ def status_text() -> str:
 
 def _env() -> dict[str, str]:
     try:
-        from frontend.ui_web.terminal.path_env import env_with_fresh_path, refresh_process_path
+        try:
+            from backend.plugin_api import env_with_fresh_path, refresh_process_path
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.terminal.path_env import env_with_fresh_path, refresh_process_path
 
         refresh_process_path()
         return env_with_fresh_path()
@@ -255,7 +261,10 @@ def sandbox_skip_reason() -> str:
     build moves off 4200.
     """
     try:
-        from frontend.ide_apply import auto_apply_skip_reason
+        try:
+            from backend.plugin_api import auto_apply_skip_reason
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ide_apply import auto_apply_skip_reason
     except Exception:
         return _panel_port_reason()
     try:

@@ -19,7 +19,10 @@ sys.modules[pkg.__name__] = pkg
 a = importlib.import_module(pkg.__name__ + ".claude_code_adapter")
 fo = importlib.import_module(pkg.__name__ + ".failover")
 u = importlib.import_module(pkg.__name__ + ".usage")
-from backend.agent.coding_agents.proc_exec import ProcResult
+try:
+    from backend.plugin_api import ProcResult
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.proc_exec import ProcResult
 
 FUTURE = 2_000_000_000.0
 AGENT = "claude_code"
@@ -292,7 +295,10 @@ def test_meter_shows_the_running_account_and_sends_no_switch(accounts, usage_cle
 
 @pytest.fixture
 def launch(tmp_path, monkeypatch, accounts):
-    from frontend.settings import PanelSettings
+    try:
+        from backend.plugin_api import PanelSettings
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.settings import PanelSettings
 
     calls, events, script = [], [], []
     monkeypatch.setattr(a, "resolve_claude_bin", Mock(return_value="mock-claude"))

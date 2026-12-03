@@ -14,7 +14,10 @@ for p in _here.parents:
         sys.path.insert(0, str(cand))
         break
 
-from backend.agent.providers.base import ProviderMessage, ToolCallRequest
+try:
+    from backend.plugin_api import ProviderMessage, ToolCallRequest
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.providers.base import ProviderMessage, ToolCallRequest
 from anthropic_provider import AnthropicProvider
 
 

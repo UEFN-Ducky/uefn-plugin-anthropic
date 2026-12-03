@@ -30,7 +30,10 @@ def account_config_dir(account: int = PRIMARY) -> Path:
 
 def secondary_config_dir() -> Path:
     """Where PR #3 kept account 2; only read to move it into core once."""
-    from frontend.settings import default_app_data_dir
+    try:
+        from backend.plugin_api import default_app_data_dir
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.settings import default_app_data_dir
 
     return default_app_data_dir() / "coding_agents" / "claude-account-2"
 
@@ -38,7 +41,10 @@ def secondary_config_dir() -> Path:
 def plugin_pref(key: str, default: object) -> object:
     """One of this plugin's Settings values, or ``default`` when unset / unreadable."""
     try:
-        from frontend.ui_web.plugin_host_api import prefs_plugin_get
+        try:
+            from backend.plugin_api import prefs_plugin_get
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.plugin_host_api import prefs_plugin_get
 
         prefs = prefs_plugin_get("anthropic")
     except Exception:
@@ -61,7 +67,10 @@ def migrate_account2() -> str | None:
     old = secondary_config_dir()
     if not any((old / name).is_file() for name in (".credentials.json", "credentials.json")):
         return None
-    from backend.agent import accounts as core
+    try:
+        from backend.plugin_api import accounts as core
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent import accounts as core
 
     new_id = core.add_account(CORE_AGENT, "Account 2", "login")
     try:

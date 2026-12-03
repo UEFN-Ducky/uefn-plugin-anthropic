@@ -20,22 +20,43 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from backend.agent.coding_agents import base as _coding_base
-from backend.agent.coding_agents.base import (
-    CodingAgentCapabilities,
-    CodingAgentInfo,
-    CodingAgentLaunchResult,
-)
+try:
+    from backend.plugin_api import base as _coding_base
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents import base as _coding_base
+try:
+    from backend.plugin_api import CodingAgentCapabilities, CodingAgentInfo, CodingAgentLaunchResult
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.base import (
+        CodingAgentCapabilities,
+        CodingAgentInfo,
+        CodingAgentLaunchResult,
+    )
 from .claude_auth import is_claude_logged_in, resolve_claude_bin
 from . import failover
-from backend.agent.coding_agents.cli_shared import finalize_cli_turn, truncate_tool_result
 try:
-    from backend.agent.coding_agents.cli_shared import exit_detail
+    from backend.plugin_api import finalize_cli_turn, truncate_tool_result
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.cli_shared import finalize_cli_turn, truncate_tool_result
+try:
+    try:
+        from backend.plugin_api import exit_detail
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents.cli_shared import exit_detail
 except ImportError:  # core before exit details (Nov 10 2026)
     exit_detail = None
-from backend.agent.coding_agents import proc_exec as _proc_exec
-from backend.agent.coding_agents.proc_exec import run_streaming_process
-from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
+try:
+    from backend.plugin_api import proc_exec as _proc_exec
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents import proc_exec as _proc_exec
+try:
+    from backend.plugin_api import run_streaming_process
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.proc_exec import run_streaming_process
+try:
+    from backend.plugin_api import coding_agent_cfg
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
 
 
 def _legacy_normalize_mode(mode: str | None = "agent") -> str:
@@ -135,7 +156,10 @@ def _chat_permission_mode(conv_id: str, configured: str) -> str:
     "Ask before changes" sends file edits to the approval card too. A Ducky build without
     per-chat modes keeps the mode from Settings."""
     try:
-        from backend.tools.panel.permission_prompt import claude_permission_mode
+        try:
+            from backend.plugin_api import claude_permission_mode
+        except ImportError:  # app older than backend.plugin_api
+            from backend.tools.panel.permission_prompt import claude_permission_mode
     except ImportError:
         return configured
     try:
@@ -223,11 +247,17 @@ def _row(model_id: str, display_name: str = "") -> dict[str, Any]:
 def _fetch_api_model_rows() -> list[dict[str, Any]]:
     """Concrete rows from /v1/models when an Anthropic API key is set."""
     try:
-        from backend.agent.secrets import get_key, has_key
+        try:
+            from backend.plugin_api import get_key, has_key
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.secrets import get_key, has_key
 
         if not has_key("anthropic"):
             return []
-        from backend.agent.model_fetch import fetch_models
+        try:
+            from backend.plugin_api import fetch_models
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.model_fetch import fetch_models
         from .model_fetch import canonical_model_id
 
         rows: list[dict[str, Any]] = []
@@ -262,7 +292,10 @@ def _fetch_catalog_model_rows() -> list[dict[str, Any]]:
 
 def _models_cache_path() -> Path | None:
     try:
-        from frontend.settings import default_app_data_dir
+        try:
+            from backend.plugin_api import default_app_data_dir
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.settings import default_app_data_dir
 
         return default_app_data_dir() / "coding_agents" / "claude_code_models.json"
     except Exception:
@@ -528,7 +561,10 @@ def auto_compact_window() -> int:
     meant both "never chosen" and "Claude Code default": an old 150K/300K/500K choice is kept,
     an old "" gets the new default. Prefs never carry manifest defaults, so the default lives here."""
     try:
-        from frontend.ui_web.plugin_host_api import prefs_plugin_get
+        try:
+            from backend.plugin_api import prefs_plugin_get
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.plugin_host_api import prefs_plugin_get
 
         prefs = prefs_plugin_get("anthropic")
     except Exception:
@@ -579,7 +615,10 @@ def _wait_for_ducky_tools(cancel: threading.Event | None) -> None:
     chats starts at once); a short pause when there is no shared server to ask."""
     deadline = time.monotonic() + _TOOLS_RETRY_WAIT_S
     try:
-        from backend.bridge import shared_mcp
+        try:
+            from backend.plugin_api import shared_mcp
+        except ImportError:  # app older than backend.plugin_api
+            from backend.bridge import shared_mcp
 
         shared = shared_mcp.enabled()
     except Exception:  # noqa: BLE001 - older core: just pause
@@ -619,7 +658,10 @@ def _compact_cold_session(argv: list[str], *, cwd: str, env: dict[str, str], con
 def _with_chat_captures(image_dirs: list[str], conv_id: str) -> list[str]:
     """Let Read open screenshots saved in this chat's attachments folder."""
     try:
-        from frontend.ui_web.conversation_attachments import chat_attachments_dir
+        try:
+            from backend.plugin_api import chat_attachments_dir
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.conversation_attachments import chat_attachments_dir
 
         extra = chat_attachments_dir(conv_id, create=True)
     except Exception:
@@ -636,7 +678,10 @@ def claude_extra_dirs(cwd: str, image_paths: list[str] | None = None) -> list[st
     """Dirs beyond cwd that this turn may read: image folders and added projects."""
     dirs = sorted({str(Path(p).resolve().parent) for p in (image_paths or [])})
     try:
-        from frontend.ui_web.recent_projects import load_recent_projects
+        try:
+            from backend.plugin_api import load_recent_projects
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.recent_projects import load_recent_projects
 
         cwd_key = os.path.normcase(str(Path(cwd).resolve()))
         dirs += [
@@ -854,7 +899,10 @@ class _StreamState:
         }
         if not failed:
             try:
-                from frontend.ui_web.verse_editor.agent_sync import file_edit_meta_for_stream
+                try:
+                    from backend.plugin_api import file_edit_meta_for_stream
+                except ImportError:  # app older than backend.plugin_api
+                    from frontend.ui_web.verse_editor.agent_sync import file_edit_meta_for_stream
 
                 file_edit = file_edit_meta_for_stream(name, args, result_text)
                 if file_edit:
@@ -1178,7 +1226,10 @@ class _StreamState:
         if self._last_step_context_tokens > 0:
             context_tokens = self._last_step_context_tokens
         else:
-            from frontend.ui_web.token_usage import estimate_context_window_tokens
+            try:
+                from backend.plugin_api import estimate_context_window_tokens
+            except ImportError:  # app older than backend.plugin_api
+                from frontend.ui_web.token_usage import estimate_context_window_tokens
 
             context_tokens = estimate_context_window_tokens(
                 inp,
@@ -1258,7 +1309,10 @@ class ClaudeCodeAdapter:
         Claude answers with a ``result``, which closes stdin and ends the turn; core kills
         after its grace if not. False (stdin already closed, older core) = kill at once.
         """
-        from backend.agent.coding_agents import proc_exec
+        try:
+            from backend.plugin_api import proc_exec
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.coding_agents import proc_exec
 
         get_writer = getattr(proc_exec, "get_stdin_writer", None)
         writer = get_writer(conv_id) if get_writer else None
@@ -1388,7 +1442,10 @@ class ClaudeCodeAdapter:
                 status="error", upstream_session_id=session_id,
             ))
         binary = resolve_claude_bin(cli_path) or "claude"
-        from frontend.settings import PanelSettings
+        try:
+            from backend.plugin_api import PanelSettings
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.settings import PanelSettings
 
         cfg = coding_agent_cfg(PanelSettings.load(), self.id)
         images = list(image_paths or [])
@@ -1405,7 +1462,10 @@ class ClaudeCodeAdapter:
         image_dirs = _with_chat_captures(claude_extra_dirs(cwd, images), conv_id)
 
         # System prompt + user paste must NOT go on Windows argv/env (WinError 206).
-        from backend.agent.coding_agents.mcp_inject import write_prompt_file
+        try:
+            from backend.plugin_api import write_prompt_file
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.coding_agents.mcp_inject import write_prompt_file
 
         sys_path = (
             write_prompt_file(system_prompt, conv_id=f"{conv_id}-sys")

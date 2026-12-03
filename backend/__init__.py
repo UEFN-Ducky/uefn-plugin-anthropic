@@ -44,7 +44,10 @@ def _anthropic_id_for_family(family: str) -> str:
 
 
 def _resolve_api_fallback(model_id: str) -> tuple[str, str] | None:
-    from backend.agent.secrets import has_key
+    try:
+        from backend.plugin_api import has_key
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.secrets import has_key
 
     if not has_key("anthropic"):
         return None
@@ -68,7 +71,10 @@ def _complete_one_shot(*, model: str, system: str, user: str) -> str:
         raise ValueError(
             "Claude Code CLI not found. Install `claude` or add an Anthropic API key."
         )
-    from backend.agent.coding_agents.mcp_inject import write_prompt_file
+    try:
+        from backend.plugin_api import write_prompt_file
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents.mcp_inject import write_prompt_file
 
     sys_path = write_prompt_file(system, conv_id="oneshot-sys") if system.strip() else None
     argv = [
@@ -109,7 +115,10 @@ def _complete_one_shot(*, model: str, system: str, user: str) -> str:
 
 
 def _thinking_env(thinking_effort: str) -> dict[str, str]:
-    from backend.agent.thinking_effort import normalize_thinking_effort
+    try:
+        from backend.plugin_api import normalize_thinking_effort
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.thinking_effort import normalize_thinking_effort
     from .anthropic_provider import BUDGET
 
     budget = BUDGET.get(normalize_thinking_effort(thinking_effort), 0)
@@ -272,8 +281,14 @@ def _logout(*, cli_path: str = "", **_kw: Any) -> dict[str, Any]:
 def _account_cli() -> str:
     """The Claude Code CLI path set in Settings, or '' for the default lookup."""
     try:
-        from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
-        from frontend.settings import PanelSettings
+        try:
+            from backend.plugin_api import coding_agent_cfg
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.coding_agents.settings_helpers import coding_agent_cfg
+        try:
+            from backend.plugin_api import PanelSettings
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.settings import PanelSettings
 
         return str(coding_agent_cfg(PanelSettings.load(), "claude_code").get("cli_path") or "")
     except Exception:
@@ -357,7 +372,10 @@ def account_hooks() -> dict[str, Any]:
 def _cache_ttl_s() -> int:
     """Prefix-cache TTL: 1h when Settings → extendedCacheTtl is on (plugin default)."""
     try:
-        from frontend.ui_web.plugin_host_api import prefs_plugin_get
+        try:
+            from backend.plugin_api import prefs_plugin_get
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.plugin_host_api import prefs_plugin_get
 
         if prefs_plugin_get("anthropic").get("extendedCacheTtl") is False:
             return 300

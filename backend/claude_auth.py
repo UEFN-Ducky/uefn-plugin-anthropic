@@ -11,8 +11,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from backend.agent.coding_agents.base import which_cli
-from frontend.settings import default_app_data_dir
+try:
+    from backend.plugin_api import which_cli
+except ImportError:  # app older than backend.plugin_api
+    from backend.agent.coding_agents.base import which_cli
+try:
+    from backend.plugin_api import default_app_data_dir
+except ImportError:  # app older than backend.plugin_api
+    from frontend.settings import default_app_data_dir
 
 _URL_RE = re.compile(
     r"https://(?:claude\.ai|claude\.com|platform\.claude\.com)[^\s\"'<>\x00-\x1f\x7f]+", re.I
@@ -81,7 +87,10 @@ def claude_auth_status(cli_path: str = "", *, config_dir: Any = None) -> dict[st
     if not binary:
         return {"loggedIn": False, "error": "claude CLI not found"}
     try:
-        from frontend.ui_web.terminal.path_env import env_with_fresh_path
+        try:
+            from backend.plugin_api import env_with_fresh_path
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.terminal.path_env import env_with_fresh_path
 
         env = {**env_with_fresh_path(), **_run_as(config_dir)}
         kwargs: dict[str, Any] = {
@@ -136,7 +145,10 @@ def claude_logout(cli_path: str = "", *, config_dir: Any = None) -> dict[str, An
     if not binary:
         return {"ok": False, "error": "claude CLI not found"}
     try:
-        from frontend.ui_web.terminal.path_env import env_with_fresh_path
+        try:
+            from backend.plugin_api import env_with_fresh_path
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.terminal.path_env import env_with_fresh_path
 
         env = {**env_with_fresh_path(), **_run_as(config_dir)}
         kwargs: dict[str, Any] = {
@@ -318,7 +330,10 @@ def _pending_session(conv_id: str) -> tuple[dict[str, Any] | None, Any]:
     if not sid:
         return pending, None
     try:
-        from frontend.ui_web.terminal import get_terminal_manager
+        try:
+            from backend.plugin_api import get_terminal_manager
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.terminal import get_terminal_manager
 
         session = get_terminal_manager().get_session(sid)
     except Exception:
@@ -340,7 +355,10 @@ def _kill_login_session(session_id: str) -> None:
     if not sid:
         return
     try:
-        from frontend.ui_web.terminal import get_terminal_manager
+        try:
+            from backend.plugin_api import get_terminal_manager
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.terminal import get_terminal_manager
 
         get_terminal_manager().kill(sid, push_close=True)
     except Exception:
@@ -418,7 +436,10 @@ def start_claude_login(
     push: Any,
 ) -> dict[str, Any]:
     """Start `claude auth login` as a listed terminal tab. User clicks the URL."""
-    from frontend.ui_web.terminal import get_terminal_manager
+    try:
+        from backend.plugin_api import get_terminal_manager
+    except ImportError:  # app older than backend.plugin_api
+        from frontend.ui_web.terminal import get_terminal_manager
 
     _ = push
     gen = _next_login_gen()
