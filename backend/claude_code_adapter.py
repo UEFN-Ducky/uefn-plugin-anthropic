@@ -525,9 +525,12 @@ def build_claude_argv(
         argv.extend(["--model", model])
     else:
         raise ValueError("Claude Code requires a model alias or id")
+    # Before the user's extra args, so their own --settings still wins. Claude Code 2.x
+    # leaves thinking summaries out of stream-json unless showThinkingSummaries is on.
+    settings: dict[str, Any] = {"showThinkingSummaries": True}
     if auto_compact_window > 0:
-        # Before the user's extra args, so their own --settings still wins.
-        argv.extend(["--settings", json.dumps({"autoCompactWindow": int(auto_compact_window)})])
+        settings["autoCompactWindow"] = int(auto_compact_window)
+    argv.extend(["--settings", json.dumps(settings)])
     extra = (extra_args or "").strip()
     if extra and not read_only:
         parts = shlex.split(extra, posix=False)
@@ -772,7 +775,10 @@ class _StreamState:
         self.blocks: list[dict[str, Any]] = []
         self._seg_text: list[str] = []
         self._seg_thinking: list[str] = []
-        self._saw_delta = False
+        # Per API message (reset on message_start): did deltas already carry this kind?
+        self._saw_text_delta = False
+        self._saw_thinking_delta = False
+        self._thinking_started = 0.0
         # Pending tool bookkeeping for the pairing contract.
         self._tools: dict[str, dict[str, Any]] = {}
         self._shown_tool: str | None = None
@@ -839,12 +845,21 @@ class _StreamState:
 
     # ── persisted blocks (embedded-agent format) ────────────────────────
 
-    def _flush_segments(self) -> None:
-        """Move buffered reasoning/narration into blocks (a tool call follows)."""
+    def _add_thinking(self, text: str) -> None:
+        if not self._seg_thinking:
+            self._thinking_started = time.monotonic()
+        self._seg_thinking.append(text)
+
+    def _take_thinking(self) -> None:
         thinking = "".join(self._seg_thinking).strip()
         if thinking:
-            self.blocks.append({"type": "thinking", "text": thinking})
+            ms = int((time.monotonic() - self._thinking_started) * 1000)
+            self.blocks.append({"type": "thinking", "text": thinking, "duration_ms": max(ms, 1)})
         self._seg_thinking = []
+
+    def _flush_segments(self) -> None:
+        """Move buffered reasoning/narration into blocks (a tool call follows)."""
+        self._take_thinking()
         text = "".join(self._seg_text).strip()
         if text:
             self.blocks.append({"type": "text", "text": text})
@@ -857,10 +872,7 @@ class _StreamState:
     def finalize_blocks(self) -> list[dict[str, Any]]:
         """Blocks to persist. Trailing thinking joins them; trailing text stays
         out — it becomes the message content, like the embedded final step."""
-        thinking = "".join(self._seg_thinking).strip()
-        if thinking:
-            self.blocks.append({"type": "thinking", "text": thinking})
-            self._seg_thinking = []
+        self._take_thinking()
         return self.blocks
 
     # ── tool chip pairing ───────────────────────────────────────────────
@@ -1049,6 +1061,10 @@ class _StreamState:
 
     def _on_stream_event(self, event: dict[str, Any]) -> None:
         etype = str(event.get("type") or "")
+        if etype == "message_start":
+            self._saw_text_delta = False
+            self._saw_thinking_delta = False
+            return
         if etype == "content_block_start":
             block = event.get("content_block") or {}
             if block.get("type") == "tool_use":
@@ -1066,15 +1082,15 @@ class _StreamState:
         elif dtype == "text_delta":
             text = str(delta.get("text") or "")
             if text:
-                self._saw_delta = True
+                self._saw_text_delta = True
                 self.streamed_text.append(text)
                 self._seg_text.append(text)
                 self._queue_delta("text_delta", text)
         elif dtype == "thinking_delta":
             text = str(delta.get("thinking") or "")
             if text:
-                self._saw_delta = True
-                self._seg_thinking.append(text)
+                self._saw_thinking_delta = True
+                self._add_thinking(text)
                 self._queue_delta("thinking", text)
 
     def _on_assistant(self, message: dict[str, Any]) -> None:
@@ -1086,16 +1102,18 @@ class _StreamState:
             if not isinstance(block, dict):
                 continue
             btype = block.get("type")
-            if btype == "text" and not self._saw_delta:
+            if btype == "text" and not self._saw_text_delta:
                 # Old CLI without --include-partial-messages: no deltas arrive,
                 # so capture narration from the full message for the blocks.
                 txt = str(block.get("text") or "")
                 if txt:
                     self._seg_text.append(txt)
-            elif btype == "thinking" and not self._saw_delta:
+            elif btype == "thinking" and not self._saw_thinking_delta:
+                # No thinking_delta carried it (summary-only or old CLI): show it live too.
                 txt = str(block.get("thinking") or "")
                 if txt:
-                    self._seg_thinking.append(txt)
+                    self._add_thinking(txt)
+                    self._queue_delta("thinking", txt)
             elif btype == "tool_use":
                 # This message's narration precedes its tool calls in the stream.
                 self._flush_segments()

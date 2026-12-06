@@ -55,9 +55,38 @@ def test_auto_compact_setting_goes_in_as_settings_json():
                 session_id="", permission_mode="acceptEdits")
     argv = build_claude_argv(extra_args="--settings user.json", auto_compact_window=300000, **base)
     first = argv.index("--settings")
-    assert argv[first + 1] == '{"autoCompactWindow": 300000}'
+    assert argv[first + 1] == '{"showThinkingSummaries": true, "autoCompactWindow": 300000}'
     assert argv.index("--settings", first + 1) > first  # the user's own --settings comes after
-    assert "--settings" not in build_claude_argv(extra_args="", **base)
+    plain = build_claude_argv(extra_args="", **base)
+    assert plain[plain.index("--settings") + 1] == '{"showThinkingSummaries": true}'
+
+
+def test_thinking_without_deltas_is_kept_after_an_earlier_text_delta():
+    events: list = []
+    state = _mod._StreamState("c", "r", events.append)
+    # Step 1 streams text deltas; step 2's thinking arrives only in the full message.
+    state._on_stream_event({"type": "message_start"})
+    state._on_stream_event({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Reading."}})
+    state._on_assistant({"content": [{"type": "text", "text": "Reading."},
+                                      {"type": "tool_use", "id": "t1", "name": "Read",
+                                       "input": {"file_path": "a.py", "offset": 10, "limit": 5}}]})
+    state._on_stream_event({"type": "message_start"})
+    state._on_assistant({"content": [{"type": "thinking", "thinking": "Now check b.py"}]})
+    state.flush_stream()
+    blocks = state.finalize_blocks()
+    assert [b["type"] for b in blocks] == ["text", "thinking"]
+    assert blocks[1]["text"] == "Now check b.py" and blocks[1]["duration_ms"] >= 1
+    assert ("thinking", "Now check b.py") in [(e["type"], e.get("text")) for e in events]  # shown live too
+    tool = next(e for e in events if e.get("type") == "tool")
+    assert tool["tool"]["arguments"] == {"file_path": "a.py", "offset": 10, "limit": 5}
+
+
+def test_streamed_thinking_is_not_doubled_by_the_full_message():
+    state = _mod._StreamState("c", "r", lambda e: None)
+    state._on_stream_event({"type": "message_start"})
+    state._on_stream_event({"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Plan"}})
+    state._on_assistant({"content": [{"type": "thinking", "thinking": "Plan"}]})
+    assert [b["text"] for b in state.finalize_blocks()] == ["Plan"]
 
 
 def test_auto_compact_defaults_to_300k_and_keeps_real_choices(monkeypatch):
