@@ -121,8 +121,15 @@ def _thinking_env(thinking_effort: str) -> dict[str, str]:
         from backend.agent.thinking_effort import normalize_thinking_effort
     from .anthropic_provider import BUDGET
 
-    budget = BUDGET.get(normalize_thinking_effort(thinking_effort), 0)
-    return {"MAX_THINKING_TOKENS": str(budget)} if budget > 0 else {}
+    effort = normalize_thinking_effort(thinking_effort)
+    env: dict[str, str] = {}
+    budget = BUDGET.get(effort, 0)
+    if budget > 0:
+        env["MAX_THINKING_TOKENS"] = str(budget)
+    # Adaptive-thinking models (Opus 4.6+) ignore MAX_THINKING_TOKENS; the CLI's effort env sets them.
+    if effort in ("low", "medium", "high", "xhigh", "max"):
+        env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
+    return env
 
 
 def _skills_dir() -> str:

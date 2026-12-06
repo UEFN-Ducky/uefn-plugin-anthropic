@@ -532,6 +532,10 @@ def build_claude_argv(
         settings["autoCompactWindow"] = int(auto_compact_window)
     argv.extend(["--settings", json.dumps(settings)])
     extra = (extra_args or "").strip()
+    if "--thinking-display" not in extra:
+        # In -p mode the CLI ignores showThinkingSummaries: only this (hidden) flag gets summary
+        # text into thinking blocks (CLI 2.1.337); without it they arrive empty.
+        argv.extend(["--thinking-display", "summarized"])
     if extra and not read_only:
         parts = shlex.split(extra, posix=False)
         argv.extend(_without_tools_flag(parts) if mcp_config_path else parts)
@@ -1669,6 +1673,10 @@ class ClaudeCodeAdapter:
                         continue
                     if flag == "--include-partial-messages":
                         argv = [arg for arg in argv if arg != flag]
+                        continue
+                    if flag == "--thinking-display":
+                        index = argv.index(flag)
+                        argv = argv[:index] + argv[index + 2:]
                         continue
                     if flag == "--input-format":
                         # Too old for stream-json input: plain prompt on stdin, closed after the write.

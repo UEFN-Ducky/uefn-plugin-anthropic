@@ -1005,6 +1005,23 @@ def test_a_cli_without_tools_flag_switches_the_same_tools_off_by_name(launch, mo
     assert "ToolSearch" not in denied
 
 
+def test_a_cli_without_thinking_display_runs_again_without_it(launch, monkeypatch):
+    markers = iter(["error: unknown option '--thinking-display'", ""])
+
+    def process(**kw):
+        launch.calls.append(kw)
+        marker = next(markers)
+        if not marker:
+            emit_success(kw)
+        return ProcResult(returncode=int(bool(marker)), stderr_tail=marker)
+
+    monkeypatch.setattr(a, "run_streaming_process", process)
+    assert launch.run().ok and len(launch.calls) == 2
+    first, retry = launch.calls[0]["argv"], launch.calls[1]["argv"]
+    assert first[first.index("--thinking-display") + 1] == "summarized"
+    assert "--thinking-display" not in retry and "summarized" not in retry
+
+
 def test_prompt_rides_stdin_as_one_stream_json_line_kept_open(launch):
     assert launch.run().ok
     call = launch.calls[0]

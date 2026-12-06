@@ -61,6 +61,26 @@ def test_auto_compact_setting_goes_in_as_settings_json():
     assert plain[plain.index("--settings") + 1] == '{"showThinkingSummaries": true}'
 
 
+def test_thinking_display_is_summarized_unless_the_user_set_it():
+    base = dict(binary="claude", prompt="hi", system_prompt="", model="opus", mcp_config_path="mcp.json",
+                session_id="", permission_mode="acceptEdits")
+    argv = build_claude_argv(extra_args="", **base)
+    assert argv[argv.index("--thinking-display") + 1] == "summarized"
+    own = build_claude_argv(extra_args="--thinking-display omitted", **base)
+    assert own.count("--thinking-display") == 1 and own[own.index("--thinking-display") + 1] == "omitted"
+
+
+def test_picked_effort_reaches_the_cli_env():
+    spec = importlib.util.spec_from_file_location(
+        "_claude_adapter_under_test._plugin_init", Path(__file__).with_name("__init__.py"))
+    init = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = init
+    spec.loader.exec_module(init)
+    assert init._thinking_env("high") == {"MAX_THINKING_TOKENS": "16384", "CLAUDE_CODE_EFFORT_LEVEL": "high"}
+    assert init._thinking_env("xhigh") == {"CLAUDE_CODE_EFFORT_LEVEL": "xhigh"}
+    assert init._thinking_env("off") == {}
+
+
 def test_thinking_without_deltas_is_kept_after_an_earlier_text_delta():
     events: list = []
     state = _mod._StreamState("c", "r", events.append)
