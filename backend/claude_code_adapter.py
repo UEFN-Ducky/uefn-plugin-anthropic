@@ -812,8 +812,8 @@ class _StreamState:
 
     # ── delta coalescing ────────────────────────────────────────────────
 
-    _FLUSH_CHARS = 400
-    _FLUSH_SECS = 0.12
+    _FLUSH_CHARS = 800
+    _FLUSH_SECS = 0.16
 
     def _queue_delta(self, kind: str, text: str) -> None:
         if kind != self._delta_kind:
@@ -887,7 +887,7 @@ class _StreamState:
             args = {}
         started = float(info.get("started_at") or 0.0)
         ended = float(info.get("ended_at") or 0.0) or time.monotonic()
-        ms = int((ended - started) * 1000) if started else 0
+        ms = max(1, int(round((ended - started) * 1000))) if started > 0 else 0
         status = "error" if failed else "success"
         tool_payload: dict[str, Any] = {
             "name": name,

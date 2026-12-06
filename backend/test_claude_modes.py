@@ -911,7 +911,8 @@ def test_wait_for_ducky_tools_returns_when_daemon_answers(monkeypatch):
     asks = []
     shared_mcp = types.SimpleNamespace(enabled=lambda: True,
                                        _daemon_answers=lambda **kw: asks.append(kw) or len(asks) >= 2)
-    monkeypatch.setitem(sys.modules, "backend.bridge", types.SimpleNamespace(shared_mcp=shared_mcp))
+    for host in ("backend.plugin_api", "backend.bridge"):  # new app, older app
+        monkeypatch.setitem(sys.modules, host, types.SimpleNamespace(shared_mcp=shared_mcp))
     start = time.monotonic()
     a._wait_for_ducky_tools(None)
     assert len(asks) == 2 and time.monotonic() - start < 2.0
