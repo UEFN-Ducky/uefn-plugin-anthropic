@@ -57,7 +57,7 @@ def accepted_functions():
     constants = [n for n in tree.body if isinstance(n, ast.Assign) and any(
         isinstance(t, ast.Name) and t.id in {"_PERMISSION_MODES", "_PERMISSION_PROMPT_TOOL", "DUCKY_ONLY_TOOLS"}
         for t in n.targets)]
-    scope = {"shlex": shlex, "_core_has_permission_prompt": lambda: True}
+    scope = {"shlex": shlex, "json": json, "_core_has_permission_prompt": lambda: True}
     exec(compile(ast.Module(body=constants + nodes, type_ignores=[]), "accepted-adapter-pure-functions", "exec"), scope)
     return scope
 
@@ -77,6 +77,10 @@ def test_accepted_argv_parity(m, inputs, session, model, permission, hook):
         system_prompt_file=inputs["system_prompt_file"], prompt_via_stdin=True,
         model=model, mcp_config_path=inputs["mcp_config_file"], extra_args="",
         session_id=session, permission_mode=permission, image_dirs=dirs)
+    # Thinking-summary display is a CLI-transport setting the SDK profile leaves to the SDK.
+    for flag in ("--settings", "--thinking-display"):
+        at = argv.index(flag)
+        argv = argv[:at] + argv[at + 2:]
     # The CLI adapter puts --input-format right after -p; the profile keeps it at the end.
     at = argv.index("--input-format")
     assert argv[at + 1] == "stream-json"
