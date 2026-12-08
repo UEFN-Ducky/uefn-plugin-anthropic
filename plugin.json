@@ -58,14 +58,16 @@
           {
             "id": "autoCompactAfter",
             "type": "select",
-            "default": "300000",
+            "default": "950000",
             "label": "Claude Code: auto-compact after",
-            "description": "Claude Code summarizes a chat's session once it reaches this many tokens. Lower keeps every turn cheaper on 1M-context models; Claude Code's default waits until the window is nearly full.",
+            "description": "Claude Code is forced to summarize the session at this size (at most 95% of the model's window). Ducky asks the agent to decide earlier, at 30%, 50% and 70% of the window.",
             "options": [
               { "value": "0", "label": "Claude Code default" },
               { "value": "150000", "label": "150K tokens" },
               { "value": "300000", "label": "300K tokens" },
-              { "value": "500000", "label": "500K tokens" }
+              { "value": "500000", "label": "500K tokens" },
+              { "value": "700000", "label": "700K tokens" },
+              { "value": "950000", "label": "950K tokens" }
             ]
           }
         ]

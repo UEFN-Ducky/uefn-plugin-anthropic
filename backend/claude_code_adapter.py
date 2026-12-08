@@ -557,8 +557,20 @@ def prompt_cache_ttl_s(cache_creation: Any) -> int:
 
 
 # Nov 17 2026 token audit: with no cap, Claude chats ran to 950K+ before compacting and 56% of
-# the spend was turns re-reading over 400K. Compacting at 300K would have saved 25-35%.
-DEFAULT_AUTO_COMPACT_WINDOW = 300_000
+# the spend was turns re-reading over 400K. Ducky's context checkpoints (30%, 50%, 70% of the
+# window) now make the agent compact or start fresh early; this is only the forced backstop.
+DEFAULT_AUTO_COMPACT_WINDOW = 950_000
+# The forced compact never sits past this share of the model's window.
+WINDOW_SHARE = 0.95
+# Model id -> the context window its last result reported (contextWindow).
+_MODEL_WINDOWS: dict[str, int] = {}
+
+
+def capped_compact_window(choice: int, model_window: int) -> int:
+    """``choice`` at most 95% of a known window; 0 (Claude Code's default) stays 0."""
+    if choice <= 0 or model_window <= 0:
+        return choice
+    return min(choice, int(model_window * WINDOW_SHARE))
 
 
 def auto_compact_window() -> int:
@@ -1272,6 +1284,8 @@ class _StreamState:
         limit = self._context_limit_from_result(data)
         if limit is not None:
             payload["context_limit"] = limit
+            if self.model:
+                _MODEL_WINDOWS[str(self.model)] = int(limit)
         if self._cache_used_at:
             # Each hit restarts the timer at the tier it was written with; 5 min is the default.
             payload["cache_expires_at"] = self._cache_used_at + (self._cache_ttl_s or 300)
@@ -1508,7 +1522,7 @@ class ClaudeCodeAdapter:
                 permission_mode=_chat_permission_mode(conv_id, str(cfg.get("permission_mode") or "acceptEdits")),
                 read_only=mode in ("ask", "plan"),
                 image_dirs=image_dirs,
-                auto_compact_window=auto_compact_window(),
+                auto_compact_window=capped_compact_window(auto_compact_window(), _MODEL_WINDOWS.get(model_id, 0)),
             )
             # Core picked the account (its CLAUDE_CONFIG_DIR is in env): the picked one, or the
             # next while that one is at its plan limit.

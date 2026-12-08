@@ -109,21 +109,35 @@ def test_streamed_thinking_is_not_doubled_by_the_full_message():
     assert [b["text"] for b in state.finalize_blocks()] == ["Plan"]
 
 
-def test_auto_compact_defaults_to_300k_and_keeps_real_choices(monkeypatch):
+def test_auto_compact_defaults_to_950k_and_keeps_real_choices(monkeypatch):
     import frontend.ui_web.plugin_host_api as host_api
 
     cases = (
-        ({}, 300000),                                            # never set: the default
+        ({}, 950000),                                            # never set: the default
         ({"autoCompactAfter": "0"}, 0),                          # chose Claude Code's default
         ({"autoCompactAfter": "500000"}, 500000),
-        ({"autoCompactWindow": ""}, 300000),                     # old "" can't mean an opt-out
+        ({"autoCompactAfter": "300000"}, 300000),                # an old 300K choice is kept
+        ({"autoCompactWindow": ""}, 950000),                     # old "" can't mean an opt-out
         ({"autoCompactWindow": "150000"}, 150000),               # old real choice is kept
-        ({"autoCompactWindow": "abc"}, 300000),
+        ({"autoCompactWindow": "abc"}, 950000),
         ({"autoCompactAfter": "0", "autoCompactWindow": "150000"}, 0),  # the new key wins
     )
     for prefs, want in cases:
         monkeypatch.setattr(host_api, "prefs_plugin_get", lambda _pid, prefs=prefs: dict(prefs))
         assert _mod.auto_compact_window() == want, prefs
+
+
+def test_auto_compact_is_capped_to_the_models_window():
+    cap = _mod.capped_compact_window
+    assert cap(950000, 200_000) == 190000
+    assert cap(950000, 1_000_000) == 950000
+    assert cap(500000, 200_000) == 190000
+    assert cap(950000, 0) == 950000          # window not known yet
+    assert cap(0, 200_000) == 0              # Claude Code's own default stays
+    state = _mod._StreamState("c", "r", lambda e: None)
+    state.model = "claude-test"
+    state._parse_result({"usage": {"input_tokens": 10}, "modelUsage": {"claude-test": {"contextWindow": 200000}}})
+    assert _mod._MODEL_WINDOWS.get("claude-test") == 200000
 
 
 def test_tool_search_is_forced_unless_the_user_set_it(monkeypatch):
