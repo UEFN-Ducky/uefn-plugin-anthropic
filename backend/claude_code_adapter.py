@@ -1186,6 +1186,8 @@ class _StreamState:
         window = self._step_window_tokens(usage)
         if window > 0:
             self._last_step_context_tokens = window
+            # Ducky's mid-turn context checkpoint reads it; the runner keeps it off the panel.
+            self._emit({"type": "context_tokens", "tokens": window})
         ttl = prompt_cache_ttl_s(usage.get("cache_creation"))
         if ttl:
             self._cache_ttl_s = ttl

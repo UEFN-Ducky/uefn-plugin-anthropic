@@ -50,6 +50,17 @@ def test_prompt_cache_ttl_and_expiry_come_from_step_usage(monkeypatch):
     assert "cache_expires_at" not in cold.usage
 
 
+def test_each_step_reports_its_context_size_once():
+    seen = []
+    state = _mod._StreamState("c", "r", seen.append)
+    state._ingest_step_usage({"id": "m1", "usage": {"input_tokens": 5, "cache_read_input_tokens": 300}})
+    state._ingest_step_usage({"id": "m1", "usage": {"input_tokens": 5, "cache_read_input_tokens": 300}})
+    state._ingest_step_usage({"id": "m2", "usage": {"input_tokens": 9, "cache_read_input_tokens": 400}})
+    sizes = [e["tokens"] for e in seen if e.get("type") == "context_tokens"]
+    assert len(sizes) == 2 and sizes[1] > sizes[0]
+    assert seen[0]["conv_id"] == "c"
+
+
 def test_auto_compact_setting_goes_in_as_settings_json():
     base = dict(binary="claude", prompt="hi", system_prompt="", model="sonnet", mcp_config_path="mcp.json",
                 session_id="", permission_mode="acceptEdits")
