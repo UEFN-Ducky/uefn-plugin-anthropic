@@ -660,10 +660,11 @@ COMPACTING = "Compacting the conversation to free up room (about a minute)"
 
 def _compact_cold_session(argv: list[str], *, cwd: str, env: dict[str, str], conv_id: str, run_id: str,
                           push: Any, cancel: threading.Event | None) -> str:
-    """Summarize a resumed session whose prompt cache went cold, before the turn re-sends it
-    whole at full price. Returns the session to resume next; '' leaves the turn unchanged."""
+    """Summarize the resumed session before this turn: the agent chose it at a context
+    checkpoint (or left the last one unanswered). Returns the session to resume next; ''
+    leaves the turn unchanged."""
     push({"type": "status", "conv_id": conv_id, "run_id": run_id, "waiting": "compacting_idle",
-          "text": "Compacting this chat first: it sat idle, and resending it whole would cost full price (about a minute)"})
+          "text": "Compacting this chat first, as the agent chose at its context checkpoint (about a minute)"})
     state = _StreamState(conv_id, run_id, lambda _event: None)
     proc = run_streaming_process(
         argv=argv, cwd=cwd, env_extra=claude_env(env), conv_id=conv_id, on_line=state.on_line,
