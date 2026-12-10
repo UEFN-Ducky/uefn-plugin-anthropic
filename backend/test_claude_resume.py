@@ -89,6 +89,7 @@ def test_picked_effort_reaches_the_cli_env():
     spec.loader.exec_module(init)
     assert init._thinking_env("high") == {"MAX_THINKING_TOKENS": "16384", "CLAUDE_CODE_EFFORT_LEVEL": "high"}
     assert init._thinking_env("xhigh") == {"CLAUDE_CODE_EFFORT_LEVEL": "xhigh"}
+    assert init._thinking_env("max") == {"CLAUDE_CODE_EFFORT_LEVEL": "max"}
     assert init._thinking_env("off") == {}
 
 

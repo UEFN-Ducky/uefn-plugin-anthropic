@@ -47,3 +47,14 @@ def test_thinking_flag():
     assert anthropic_thinking_menu("claude-3-5-sonnet-latest") is None
     future = anthropic_thinking_menu("claude-newfamily-9")
     assert future and len(future["levels"]) > 1
+
+
+def test_claude_code_rows_also_get_extra_and_max():
+    # Claude's own picker: Low, Medium, High, Extra, Max. The API path has no budget for the last two.
+    ids = lambda menu: [level["id"] for level in menu["levels"]]
+    assert ids(anthropic_thinking_menu("claude-fable-5-2")) == ["off", "low", "medium", "high"]
+    cli = anthropic_thinking_menu("claude-fable-5-2", cli=True)
+    assert ids(cli) == ["off", "low", "medium", "high", "xhigh", "max"]
+    assert [level["label"] for level in cli["levels"][-2:]] == ["Extra", "Max"]
+    assert all(level["thinking_tokens"] is None for level in cli["levels"][-2:])
+    assert anthropic_thinking_menu("claude-3-5-sonnet-latest", cli=True) is None

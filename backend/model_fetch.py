@@ -190,7 +190,19 @@ def _anthropic_supports_tools(caps: dict[str, Any]) -> bool:
     return True
 
 
-def anthropic_thinking_menu(model_id: str) -> dict | None:
+# Claude Code's two efforts above High, as its own picker names them. No token budget: the CLI
+# sets them through CLAUDE_CODE_EFFORT_LEVEL (`_thinking_env`).
+CLI_EXTRA_LEVELS = (
+    {"id": "xhigh", "label": "Extra", "thinking_tokens": None, "hint": "Extra effort, no token cap"},
+    {"id": "max", "label": "Max", "thinking_tokens": None, "hint": "Max effort: 3.5x or more usage"},
+)
+
+
+def anthropic_thinking_menu(model_id: str, *, cli: bool = False) -> dict | None:
+    """The effort slider's levels. ``cli``: a Claude Code row, which also gets Extra and Max;
+    the API path sends a token budget and has none for them.
+    ponytail: every Claude Code model gets both; the CLI itself drops to the highest effort
+    a model takes. Gate per model here if one ever refuses them."""
     if not anthropic_supports_thinking(model_id):
         return None
     try:
@@ -210,6 +222,8 @@ def anthropic_thinking_menu(model_id: str) -> dict | None:
                 "hint": f"{tokens} thinking tokens",
             }
         )
+    if cli:
+        levels.extend(dict(level) for level in CLI_EXTRA_LEVELS)
     return {"lo": "Faster", "hi": "Smarter", "levels": levels}
 
 

@@ -237,7 +237,7 @@ def _row(model_id: str, display_name: str = "") -> dict[str, Any]:
     except ImportError:
         from model_fetch import anthropic_thinking_menu
 
-    menu = anthropic_thinking_menu(mid)
+    menu = anthropic_thinking_menu(mid, cli=True)
     if menu:
         row["thinking_menu"] = menu
         row["supports_thinking_effort"] = True
