@@ -121,6 +121,9 @@ def test_a_cold_big_session_is_compacted_before_the_message(launch):
     # The turn resumes the session the compaction left.
     assert second["argv"][second["argv"].index("--resume") + 1] == "saved-session"
     assert any("Compacting" in str(e.get("text")) for e in launch.events)
+    # The chat keeps why: a note in the reply, not only a status line that goes with the turn.
+    notes = [e["text"] for e in launch.events if e.get("type") == "text_delta" and "[!NOTE]" in str(e.get("text"))]
+    assert len(notes) == 1 and "Before this turn" in notes[0] and "context checkpoint" in notes[0], notes
 
 
 def test_compaction_needs_a_session_and_the_flag(launch):
@@ -769,6 +772,23 @@ def test_a_compaction_is_said_while_it_runs_and_when_it_is_done():
     system(subtype="compact_boundary", content="Conversation compacted")
     assert [(e["text"], e.get("waiting")) for e in events] == [
         (a.COMPACTING, "compacting"), ("Conversation compacted. Continuing", None)]
+
+
+def test_a_compaction_says_why_and_how_big_and_leaves_a_note_in_the_reply():
+    events = []
+    state = a._StreamState("c1", "r1", events.append)
+    boundary = lambda meta: state.on_line(json.dumps({"type": "system", "subtype": "compact_boundary", "compact_metadata": meta}))
+    boundary({"trigger": "auto", "pre_tokens": 951_234})
+    boundary({"trigger": "manual", "pre_tokens": 1_260_000})
+    assert [e["text"] for e in events if e["type"] == "status"] == [
+        "Conversation compacted at 951K tokens: it reached the auto-compact limit. Continuing",
+        "Conversation compacted at 1.3M tokens, as asked (/compact). Continuing"]
+    auto, manual = [e["text"] for e in events if e["type"] == "text_delta"]
+    assert auto.strip().startswith("> [!NOTE] Conversation compacted") and "auto-compact limit at 951K tokens" in auto
+    assert "Claude Code: auto-compact after" in auto and "/compact at 1.3M tokens" in manual
+    assert state.compacted == {"trigger": "manual", "pre_tokens": 1_260_000}
+    # A note never joins the agent's own text: it starts and ends on a blank line.
+    assert auto.startswith("\n\n") and auto.endswith("\n\n")
 
 
 

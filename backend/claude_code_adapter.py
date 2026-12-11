@@ -658,6 +658,37 @@ def _wait_for_ducky_tools(cancel: threading.Event | None) -> None:
 COMPACTING = "Compacting the conversation to free up room (about a minute)"
 
 
+def _tokens(n: int) -> str:
+    """951_234 -> '951K', 1_250_000 -> '1.3M'."""
+    return f"{n / 1_000_000:.1f}M" if n >= 1_000_000 else f"{round(n / 1000)}K"
+
+
+def compaction_note(meta: Any, *, before_turn: bool = False) -> tuple[str, str]:
+    """What the chat says about one compaction (``compact_boundary``'s ``compact_metadata``:
+    ``trigger`` auto | manual, ``pre_tokens``): the status line, and a note left in the reply
+    where it happened, so the chat keeps why. No note when the reason is not known."""
+    meta = meta if isinstance(meta, dict) else {}
+    try:
+        size = int(meta.get("pre_tokens") or 0)
+    except (TypeError, ValueError):
+        size = 0
+    at = f" at {_tokens(size)} tokens" if size > 0 else ""
+    trigger = str(meta.get("trigger") or "")
+    if before_turn:
+        status = f"Conversation compacted before this turn{at}, at the agent's context checkpoint"
+        why = f"Before this turn{at}, at the agent's context checkpoint: Claude Code summarized the older part."
+    elif trigger == "auto":
+        status = f"Conversation compacted{at}: it reached the auto-compact limit. Continuing"
+        why = (f"It reached Claude Code's auto-compact limit{at} (the setting \"Claude Code: auto-compact "
+               "after\"), so Claude Code summarized the older part to keep going.")
+    elif trigger == "manual":
+        status = f"Conversation compacted{at}, as asked (/compact). Continuing"
+        why = f"Asked for with /compact{at}: Claude Code summarized the older part."
+    else:
+        return "Conversation compacted. Continuing", ""
+    return status, f"\n\n> [!NOTE] Conversation compacted\n> {why} Earlier messages stay in this chat.\n\n"
+
+
 def _compact_cold_session(argv: list[str], *, cwd: str, env: dict[str, str], conv_id: str, run_id: str,
                           push: Any, cancel: threading.Event | None) -> str:
     """Summarize the resumed session before this turn: the agent chose it at a context
@@ -672,6 +703,10 @@ def _compact_cold_session(argv: list[str], *, cwd: str, env: dict[str, str], con
     )
     if proc.returncode != 0 or proc.cancelled or proc.timed_out or state.is_error:
         return ""
+    if state.session_id:
+        status, note = compaction_note(state.compacted, before_turn=True)
+        push({"type": "status", "conv_id": conv_id, "run_id": run_id, "text": status})
+        push({"type": "text_delta", "conv_id": conv_id, "run_id": run_id, "text": note.lstrip()})
     return state.session_id or ""
 
 
@@ -770,6 +805,8 @@ class _StreamState:
         self.run_id = run_id
         self.push = push
         self.session_id = ""
+        # The last compact_boundary's compact_metadata ({trigger, pre_tokens}).
+        self.compacted: dict[str, Any] = {}
         self.streamed_text: list[str] = []
         self.final_text = ""
         self.is_error = False
@@ -1052,7 +1089,14 @@ class _StreamState:
                 # a second init and compact_boundary follow when done.
                 self._emit({"type": "status", "text": COMPACTING, "waiting": "compacting"})
             elif subtype == "compact_boundary":
-                self._emit({"type": "status", "text": "Conversation compacted. Continuing"})
+                meta = data.get("compact_metadata")
+                self.compacted = dict(meta) if isinstance(meta, dict) else {}
+                status, note = compaction_note(meta)
+                self._emit({"type": "status", "text": status})
+                if note:
+                    # Kept in the reply where it happened: a status line is gone when the turn ends.
+                    self.flush_stream()
+                    self._emit({"type": "text_delta", "text": note})
             return
         if self.require_ducky and (not self.ducky_connected or self.ducky_connection_failed) and kind != "result":
             return
