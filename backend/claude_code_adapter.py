@@ -345,6 +345,20 @@ def _write_models_disk_cache(models: list[dict[str, Any]]) -> None:
         pass
 
 
+def _announce_new_models() -> None:
+    """Open pickers re-read the list now, not when the app's 10-minute detect cache expires."""
+    try:
+        try:
+            from backend.plugin_api import invalidate_detect_cache, kick_detect_refresh
+        except ImportError:  # app older than backend.plugin_api
+            from backend.agent.coding_agents.base import invalidate_detect_cache, kick_detect_refresh
+
+        invalidate_detect_cache()
+        kick_detect_refresh()
+    except Exception:
+        pass
+
+
 def _refresh_models_async() -> None:
     """Refresh concrete model list off the hot detect() path (single flight).
 
@@ -366,11 +380,15 @@ def _refresh_models_async() -> None:
         global _models_cache, _models_cache_at, _models_refreshing
         rows = _fetch_catalog_model_rows()
         with _models_lock:
+            before = {r["id"] for r in _models_cache or []}
             if rows:
                 _models_cache = rows
                 _models_cache_at = time.time()
                 _write_models_disk_cache(rows)
             _models_refreshing = False
+        # detect() already answered with the old list; only a real change is news.
+        if rows and {r["id"] for r in rows} != before:
+            _announce_new_models()
 
     threading.Thread(target=_worker, name="claude-code-models", daemon=True).start()
 

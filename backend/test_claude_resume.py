@@ -50,6 +50,29 @@ def test_prompt_cache_ttl_and_expiry_come_from_step_usage(monkeypatch):
     assert "cache_expires_at" not in cold.usage
 
 
+def test_a_background_refresh_announces_new_models_only(monkeypatch):
+    # The refresh lands after detect() answered: unannounced, Opus 5.6 waited for a later probe.
+    told = []
+    monkeypatch.setattr(_mod, "_announce_new_models", lambda: told.append(1))
+    monkeypatch.setattr(_mod, "_write_models_disk_cache", lambda rows: None)
+    monkeypatch.setattr(_mod, "threading", types.SimpleNamespace(
+        Thread=lambda target, **_kw: types.SimpleNamespace(start=target)))
+    monkeypatch.setattr(_mod, "_models_cache", [{"id": "claude-opus-5-5"}])
+    monkeypatch.setattr(_mod, "_models_cache_at", 0.0)
+
+    def refresh(*ids):
+        monkeypatch.setattr(_mod, "_models_attempt_at", 0.0)
+        monkeypatch.setattr(_mod, "_fetch_catalog_model_rows", lambda: [{"id": i} for i in ids])
+        _mod._refresh_models_async()
+
+    refresh("claude-opus-5-5")
+    refresh()  # a failed fetch
+    assert told == []
+    refresh("claude-opus-5-6", "claude-opus-5-5")
+    assert told == [1]
+    assert [r["id"] for r in _mod._models_cache] == ["claude-opus-5-6", "claude-opus-5-5"]
+
+
 def test_each_step_reports_its_context_size_once():
     seen = []
     state = _mod._StreamState("c", "r", seen.append)
