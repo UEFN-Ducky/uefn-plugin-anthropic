@@ -1193,5 +1193,125 @@ def test_stop_sends_the_interrupt_and_the_turn_ends_without_a_kill(launch, monke
     assert all(code is not None for code in kills)  # any tree kill found it already exited
 
 
+class _Stdin:
+    def __init__(self):
+        self.lines, self.closed = [], False
+
+    def write_line(self, text):
+        if self.closed:
+            return False
+        self.lines.append(json.loads(text))
+        return True
+
+    def close(self):
+        self.closed = True
+
+
+def _steered_turn(launch, monkeypatch, script):
+    """One launch whose CLI is ``script(say, stdin, adapter)``; its result."""
+    def process(**kw):
+        launch.calls.append(kw)
+        stdin = _Stdin()
+        kw["on_stdin_writer"](stdin)
+        script(lambda row: kw["on_line"](json.dumps(row)), stdin, a.ClaudeCodeAdapter())
+        return ProcResult(returncode=0)
+
+    monkeypatch.setattr(a, "run_streaming_process", process)
+    return launch.run()
+
+
+_INIT = {"type": "system", "subtype": "init", "mcp_servers": [{"name": "uefn", "status": "connected"}]}
+
+
+def _said(text):
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+
+
+def _result(text, **usage):
+    return {"type": "result", "subtype": "success", "result": text, "session_id": "s", "num_turns": 1, "usage": usage}
+
+
+def test_the_persons_mid_turn_message_is_a_real_user_message(launch, monkeypatch):
+    # Dec 22 2026: inside a tool result, Opus 5.6 took the person's words for a prompt injection.
+    def cli(say, stdin, adapter):
+        say({"type": "user", "isReplay": True, "uuid": "prompt", "message": {"content": []}})
+        assert adapter.send_user_message("test", "s0", "too early") is False  # core's tool result has it
+        say(_INIT)
+        say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "x", "input": {}}]}})
+        assert adapter.send_user_message("test", "s1", "how long until it is done?") is True
+        assert not any(e["type"] == "user_steered" for e in launch.events)  # sent is not read
+        say({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "one"}]}})
+        say({"type": "user", "isReplay": True, "uuid": stdin.lines[0]["uuid"], "message": {"content": []}})
+        say(_said("About 15 seconds."))
+        say(_result("About 15 seconds.", output_tokens=3))
+        assert stdin.closed and adapter.send_user_message("test", "s2", "late") is False
+        assert stdin.lines == [{"type": "user", "uuid": stdin.lines[0]["uuid"],
+                                "message": {"role": "user", "content": [{"type": "text", "text": "how long until it is done?"}]}}]
+
+    result = _steered_turn(launch, monkeypatch, cli)
+    assert result.ok and result.reply_text == "About 15 seconds."
+    assert launch.calls[0]["argv"][4] == "--replay-user-messages"
+    assert [(b["type"], b.get("after")) for b in result.blocks] == [("tool_call", None), ("user", "t1")]
+    steered = [e for e in launch.events if e["type"] == "user_steered"]
+    assert [(e["steer_id"], e["text"], e["conv_id"]) for e in steered] == [("s1", "how long until it is done?", "test")]
+    assert "test" not in a._LIVE
+
+
+def test_a_message_during_the_last_answer_is_answered_in_the_same_run(launch, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_said("The story."))
+        assert adapter.send_user_message("test", "s1", "make it shorter") is True
+        say(_result("The story.", input_tokens=2, output_tokens=5))
+        assert not stdin.closed  # the CLI goes on with the message
+        say(_INIT)
+        say({"type": "user", "isReplay": True, "uuid": stdin.lines[0]["uuid"], "message": {"content": []}})
+        say(_said("Short."))
+        say(_result("Short.", input_tokens=2, output_tokens=1))
+        assert stdin.closed
+
+    result = _steered_turn(launch, monkeypatch, cli)
+    assert result.ok and result.reply_text == "Short."
+    assert [(b["type"], b["text"]) for b in result.blocks] == [("text", "The story."), ("user", "make it shorter")]
+    assert (result.usage["input_tokens"], result.usage["output_tokens"], result.usage["num_turns"]) == (4, 6, 2)
+
+
+def test_stop_takes_back_a_message_claude_has_not_read(launch, monkeypatch):
+    try:
+        from backend.plugin_api import proc_exec
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents import proc_exec
+
+    def cli(say, stdin, adapter):
+        monkeypatch.setattr(proc_exec, "get_stdin_writer", lambda _conv: stdin)
+        say(_INIT)
+        assert adapter.send_user_message("test", "s1", "and then deploy") is True
+        assert adapter.request_stop("test") is True
+        assert adapter.send_user_message("test", "s2", "more") is False
+        assert [m.get("request") for m in stdin.lines[1:]] == [
+            {"subtype": "cancel_async_message", "message_uuid": stdin.lines[0]["uuid"]}, {"subtype": "interrupt"}]
+        say({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "s"})
+        assert stdin.closed
+
+    _steered_turn(launch, monkeypatch, cli)
+    assert not any(e["type"] == "user_steered" for e in launch.events)
+
+
+def test_a_cli_without_replay_keeps_the_old_way(launch, monkeypatch):
+    def process(**kw):
+        launch.calls.append(kw)
+        if len(launch.calls) == 1:
+            return ProcResult(returncode=1, stderr_tail="error: unknown option '--replay-user-messages'")
+        kw["on_stdin_writer"](_Stdin())
+        emit_init(kw)
+        assert a.ClaudeCodeAdapter().send_user_message("test", "s1", "hi") is False
+        emit_success(kw)
+        return ProcResult(returncode=0)
+
+    monkeypatch.setattr(a, "run_streaming_process", process)
+    assert launch.run().ok
+    assert "--replay-user-messages" not in launch.calls[1]["argv"] and "--input-format" in launch.calls[1]["argv"]
+
+
 def test_request_stop_without_an_open_stdin_asks_for_the_kill():
     assert a.ClaudeCodeAdapter().request_stop("no-such-chat") is False

@@ -777,10 +777,22 @@ def _image_prompt_suffix(image_paths: list[str]) -> str:
     )
 
 
-def _stream_json_user_line(text: str) -> str:
-    """The prompt as one ``--input-format stream-json`` user message line."""
+def _stream_json_user_line(text: str, message_id: str = "") -> str:
+    """One ``--input-format stream-json`` user message line: the prompt, or (with an id the CLI
+    repeats once Claude reads it) a message the person sent mid-turn."""
     message = {"role": "user", "content": [{"type": "text", "text": text}]}
-    return json.dumps({"type": "user", "message": message}) + "\n"
+    return json.dumps({"type": "user", "message": message, **({"uuid": message_id} if message_id else {})}) + "\n"
+
+
+def _control_line(request: dict[str, Any]) -> str:
+    return json.dumps({"type": "control_request", "request_id": uuid.uuid4().hex, "request": request})
+
+
+# The CLI repeats each user message on stdout when Claude reads it (stream-json input only).
+_REPLAY_FLAG = "--replay-user-messages"
+# conv id -> the running attempt's state, for send_user_message and request_stop (core builds
+# an adapter per call).
+_LIVE: dict[str, "_StreamState"] = {}
 
 
 # Older cores close stdin after the write; stream-json input still works then.
@@ -868,6 +880,12 @@ class _StreamState:
         self._input_last_emit = 0.0
         self.stdin_writer: Any = None
         self.pending_stdin = ""
+        # The person's messages on Claude's stdin that it has not read yet: message id -> (steer id, text).
+        self.takes_messages = False
+        self._unread: dict[str, tuple[str, str]] = {}
+        self._stopping = False
+        # Guards the three above against the result that closes stdin.
+        self._stdin_lock = threading.Lock()
 
     def attach_stdin(self, writer: Any) -> None:
         self.stdin_writer = writer
@@ -884,6 +902,40 @@ class _StreamState:
                 writer.close()
             except Exception:
                 pass
+
+    def send_user_message(self, steer_id: str, text: str) -> bool:
+        """The person's message as a real user message in this turn: Claude reads it at its next
+        step, or right after its answer. False: not now (starting, stopping, stdin closed)."""
+        with self._stdin_lock:
+            writer = self.stdin_writer
+            if writer is None or not self.takes_messages or not self.ducky_connected or self._stopping:
+                return False
+            message_id = str(uuid.uuid4())
+            self._unread[message_id] = (steer_id, text)
+            if writer.write_line(_stream_json_user_line(text, message_id)):
+                return True
+            self._unread.pop(message_id, None)
+            return False
+
+    def take_back_messages(self) -> list[str]:
+        """Stop: the ids of the messages Claude has not read, which must not start work any more."""
+        with self._stdin_lock:
+            self._stopping = True
+            unread, self._unread = list(self._unread), {}
+            return unread
+
+    def _on_replayed(self, message_id: str) -> None:
+        """Claude read a user message. The turn's own prompt comes back too; only the person's count."""
+        with self._stdin_lock:
+            steer_id, text = self._unread.pop(message_id, ("", ""))
+        if not text:
+            return
+        self.saw_work = self.saw_model_work = True
+        self.flush_stream()
+        self._flush_segments()
+        after = next((b["id"] for b in reversed(self.blocks) if b.get("type") == "tool_call"), "")
+        self.blocks.append({"type": "user", "text": text, "after": after})
+        self._emit({"type": "user_steered", "steer_id": steer_id, "text": text})
 
     def stdout_empty(self) -> bool:
         return not self.saw_json
@@ -1078,6 +1130,11 @@ class _StreamState:
         if model:
             self.model = model
         kind = str(data.get("type") or "")
+        if kind == "user" and data.get("isReplay"):
+            self._on_replayed(str(data.get("uuid") or ""))  # our own words back, no work of Claude's
+            return
+        if kind == "command_lifecycle":
+            return  # the CLI's own message queue
         if kind != "result" and not (kind == "system" and data.get("subtype") == "init"):
             self.saw_work = True
         message = data.get("message")
@@ -1289,15 +1346,32 @@ class _StreamState:
     def _on_result(self, data: dict[str, Any]) -> None:
         # The CLI exits only on stdin EOF once its result is out: close it even if parsing fails.
         # ponytail: no 5 s fallback timer, close() always marks the writer closed; core closes on exit/cancel.
+        goes_on = False
         try:
+            before = self.usage
             self._parse_result(data)
-            if not self.is_error:
+            if before:
+                # Each answer's result counts only its own tokens and turns; the cost is the run's so far.
+                for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "num_turns"):
+                    self.usage[key] += before[key]
+            with self._stdin_lock:
+                goes_on = bool(self._unread) and not self.is_error and not self._stopping
+                if not goes_on:
+                    self.takes_messages = False
+            if goes_on:
+                # A message came in during the answer: the CLI answers it next, in this same run.
+                if not self._seg_text and self.final_text:
+                    self._seg_text.append(self.final_text)
+                self._flush_segments()
+                self.final_text = ""
+            elif not self.is_error:
                 # The reply is whole here, but the turn ends only when the CLI has exited
                 # (seconds later, after stdin closes): say so instead of leaving the last
                 # "Thinking" or tool line on screen as if work went on.
                 self._emit({"type": "status", "text": "Finishing up"})
         finally:
-            self.close_stdin()
+            if not goes_on:
+                self.close_stdin()
 
     def _parse_result(self, data: dict[str, Any]) -> None:
         # Retry evidence is sticky and separate from displayed usage totals.
@@ -1419,9 +1493,18 @@ class ClaudeCodeAdapter:
         writer = get_writer(conv_id) if get_writer else None
         if writer is None:
             return False
-        return writer.write_line(json.dumps({
-            "type": "control_request", "request_id": uuid.uuid4().hex, "request": {"subtype": "interrupt"},
-        }))
+        state = _LIVE.get(conv_id)
+        for message_id in state.take_back_messages() if state is not None else ():
+            # Else the CLI starts on a message it still holds right after the interrupt.
+            writer.write_line(_control_line({"subtype": "cancel_async_message", "message_uuid": message_id}))
+        return writer.write_line(_control_line({"subtype": "interrupt"}))
+
+    def send_user_message(self, conv_id: str, steer_id: str, text: str) -> bool:
+        """The person wrote mid-turn: a real user message for the running turn, which answers with
+        ``user_steered`` once Claude read it. Dec 22 2026: put in a tool result, Opus 5.6 took
+        the person's words for a prompt injection and ignored them. False = core's old way."""
+        state = _LIVE.get(conv_id)
+        return state is not None and state.send_user_message(steer_id, text)
 
     def detect(self, settings: Any) -> CodingAgentInfo:
         cfg = coding_agent_cfg(settings, self.id)
@@ -1612,6 +1695,8 @@ class ClaudeCodeAdapter:
             # The transcript before this turn, for a replay on the next account.
             session_before = failover.session_snapshot(session_id, failover.config_dir(account)) if accounts_on else {}
             stdin_payload = full_prompt
+            if "--input-format" in argv and _KEEP_STDIN_OPEN:
+                argv.insert(argv.index("--input-format") + 2, _REPLAY_FLAG)
             updated = False
             quick_retried = False
             attempts = 0
@@ -1629,8 +1714,10 @@ class ClaudeCodeAdapter:
                 stdin_kw: dict[str, Any] = {}
                 if stream_input and _KEEP_STDIN_OPEN:
                     stdin_kw = {"keep_stdin_open": True, "on_stdin_writer": state.attach_stdin}
+                    state.takes_messages = _REPLAY_FLAG in argv
                     if not _CORE_FEEDS_STDIN_LATE:
                         state.pending_stdin, stdin_data = stdin_data or "", None
+                _LIVE[conv_id] = state
                 attempts += 1
                 attempt_started = time.monotonic()
                 proc = run_streaming_process(
@@ -1750,7 +1837,7 @@ class ClaudeCodeAdapter:
                             f"</ducky-system-prompt>\n\n{full_prompt}"
                         )
                         continue
-                    if flag == "--include-partial-messages":
+                    if flag in ("--include-partial-messages", _REPLAY_FLAG):
                         argv = [arg for arg in argv if arg != flag]
                         continue
                     if flag == "--thinking-display":
@@ -1760,7 +1847,7 @@ class ClaudeCodeAdapter:
                     if flag == "--input-format":
                         # Too old for stream-json input: plain prompt on stdin, closed after the write.
                         index = argv.index(flag)
-                        argv = argv[:index] + argv[index + 2:]
+                        argv = [arg for arg in argv[:index] + argv[index + 2:] if arg != _REPLAY_FLAG]
                         continue
                     if flag == "--tools":
                         # Too old for --tools: switch the same built-ins off by name.
@@ -1814,6 +1901,7 @@ class ClaudeCodeAdapter:
                 argv = [binary, *argv[1:]]
                 updated = True
         finally:
+            _LIVE.pop(conv_id, None)
             if sys_path is not None:
                 try:
                     sys_path.unlink(missing_ok=True)
