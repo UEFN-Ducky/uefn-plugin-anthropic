@@ -1315,3 +1315,304 @@ def test_a_cli_without_replay_keeps_the_old_way(launch, monkeypatch):
 
 def test_request_stop_without_an_open_stdin_asks_for_the_kill():
     assert a.ClaudeCodeAdapter().request_stop("no-such-chat") is False
+
+
+# ── quick helpers: the lines are Claude Code 2.1.357's own (recorded Dec 23 2026), shortened ──
+
+quick_helper = importlib.import_module(pkg.__name__ + ".quick_helper")
+
+
+@pytest.fixture
+def helpers_on(launch, monkeypatch):
+    """A turn whose app, Claude Code and tool connection can do quick helpers."""
+    monkeypatch.setattr(a, "_APP_SHOWS_HELPERS", True)
+    monkeypatch.setattr(a, "_VERSIONS", {"mock-claude": "2.1.357"})
+    monkeypatch.setattr(quick_helper, "chosen", lambda: (True, "haiku"))
+    Path(launch.kwargs["mcp_config_path"]).write_text(json.dumps({"mcpServers": {"uefn": {
+        "type": "http", "url": "http://127.0.0.1:4399/mcp/r-1", "headers": {"Authorization": "Bearer run-token"}, "timeout": 5}}}), encoding="utf-8")
+    return launch
+
+
+def _sends(*calls):
+    """The agent's message that starts helpers: (call id, task)."""
+    return {"type": "assistant", "parent_tool_use_id": None, "message": {"id": "m1", "model": "claude-opus-5-6", "usage": {"input_tokens": 400_000}, "content": [
+        {"type": "tool_use", "id": call, "name": "Agent", "input": {"description": task, "prompt": f"{task}, please", "subagent_type": "quick-helper"}}
+        for call, task in calls]}}
+
+
+def _task(subtype, task_id, call="", **more):
+    return {"type": "system", "subtype": subtype, "task_id": task_id, "tool_use_id": call, **more}
+
+
+def _start(task_id, call, task, background=False):
+    return _task("task_started", task_id, call, description=task, prompt=f"{task}, please", subagent_type="quick-helper",
+                 is_backgrounded=background, task_type="local_agent")
+
+
+def _step(call, tool, **arguments):
+    return {"type": "assistant", "parent_tool_use_id": call, "message": {"id": f"h-{call}-{tool}", "model": "claude-haiku-5-5", "usage": {"input_tokens": 9000},
+            "content": [{"type": "tool_use", "id": "x", "name": f"mcp__uefn_read__{tool}", "input": arguments}]}}
+
+
+def _end(task_id, call, summary, status="completed", **more):
+    return _task("task_notification", task_id, call, status=status, summary=summary,
+                 usage={"total_tokens": 9100, "tool_uses": 2, "duration_ms": 3059}, **more)
+
+
+def _answer(call, text, error=False):
+    return {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": call, "content": [{"type": "text", "text": text}], **({"is_error": True} if error else {})}]}}
+
+
+def _told(launch, what="state"):
+    return [(e["helper"]["id"], e["helper"][what]) for e in launch.events if e["type"] == "helper"]
+
+
+def test_a_chat_gets_one_reading_helper_with_a_marked_connection_of_its_own(helpers_on, monkeypatch):
+    seen = {}
+
+    def cli(say, stdin, adapter):
+        argv = helpers_on.calls[0]["argv"]
+        seen["file"] = Path(argv[argv.index("--agents") + 1])
+        seen["helpers"] = json.loads(seen["file"].read_text(encoding="utf-8"))
+        seen["rules"] = Path(argv[argv.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
+        say(_INIT)
+        say(_result("ok"))
+
+    assert _steered_turn(helpers_on, monkeypatch, cli).ok
+    argv, env = helpers_on.calls[0]["argv"], helpers_on.calls[0]["env_extra"]
+    value = lambda flag: argv[argv.index(flag) + 1]
+    assert (value("--tools"), value("--allowedTools"), value("--disallowedTools")) == ("ToolSearch,Agent", "mcp__uefn,mcp__uefn_read", "Agent(fork)")
+    assert json.loads(value("--settings"))["permissions"] == {"ask": ["Agent"]}
+    assert env["CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS"] == "1"
+    (name, helper), = seen["helpers"].items()
+    assert (name, helper["model"], helper["maxTurns"]) == ("quick-helper", "haiku", 20)
+    assert helper["tools"] and all(tool.startswith("mcp__uefn_read__") for tool in helper["tools"])
+    (server,) = helper["mcpServers"]
+    assert server["uefn_read"]["url"].endswith("/mcp/r-1")
+    assert server["uefn_read"]["headers"] == {"Authorization": "Bearer run-token", "x-ducky-helper": "1"}
+    assert "run-token" not in " ".join(argv)
+    assert not seen["file"].exists()
+    assert "`quick-helper`" in seen["rules"]
+
+
+@pytest.mark.parametrize("missing", ["switched off", "old app", "old Claude Code", "no permission question", "relay"])
+def test_without_all_of_it_claude_code_starts_as_before(helpers_on, monkeypatch, missing):
+    if missing == "switched off":
+        monkeypatch.setattr(quick_helper, "chosen", lambda: (False, "haiku"))
+    elif missing == "old app":
+        monkeypatch.setattr(a, "_APP_SHOWS_HELPERS", False)
+    elif missing == "old Claude Code":
+        monkeypatch.setattr(a, "_VERSIONS", {"mock-claude": "2.1.356"})
+    elif missing == "no permission question":
+        monkeypatch.setattr(a, "_core_has_permission_prompt", lambda: False)
+    else:
+        Path(helpers_on.kwargs["mcp_config_path"]).write_text('{"mcpServers":{"uefn":{"command":"relay"}}}', encoding="utf-8")
+    assert helpers_on.run(system_prompt="rules").ok
+    argv = helpers_on.calls[0]["argv"]
+    assert argv[argv.index("--tools") + 1] == "ToolSearch" and argv[argv.index("--allowedTools") + 1] == "mcp__uefn"
+    assert not {"--agents", "--disallowedTools"} & set(argv)
+    assert "permissions" not in json.loads(argv[argv.index("--settings") + 1])
+    assert helpers_on.calls[0]["env_extra"] == a.claude_env({"MOCK_ENV": "kept"})
+    assert "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS" not in helpers_on.calls[0]["env_extra"]
+
+
+def test_ask_mode_keeps_its_blocks_beside_the_helpers(helpers_on):
+    helpers_on.run(mode="ask")
+    argv = helpers_on.calls[0]["argv"]
+    assert argv[argv.index("--disallowedTools") + 1] == "Edit,Write,NotebookEdit,Bash,ExitPlanMode,Agent(fork)"
+
+
+def test_every_tool_of_a_helper_is_a_read_to_the_app():
+    gates = APP / "native_launcher/crates/backend/src/mcp/gates.rs"
+    text = gates.read_text(encoding="utf-8") if gates.is_file() else ""
+    if "HELPER_READS" not in text:
+        pytest.skip("an app checkout without quick helpers")
+    reads = set()
+    for name in ("ASK_READ_TOOLS", "HELPER_READS"):
+        listed = text.split(f"pub const {name}: &[&str] = &[", 1)[1].split("];", 1)[0]
+        reads |= {part.strip().strip('"') for part in listed.split(",")}
+    assert set(quick_helper.TOOLS) <= reads
+
+
+def test_two_helpers_side_by_side_tell_their_steps_and_stay_out_of_the_chat(helpers_on, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_said("I'll look both up."))
+        say(_sends(("c1", "Find where Stop is handled"), ("c2", "Read the release notes")))
+        say(_start("t1", "c1", "Find where Stop is handled"))
+        say({"type": "user", "parent_tool_use_id": "c1", "message": {"content": [{"type": "text", "text": "its orders"}]}})
+        say(_start("t2", "c2", "Read the release notes"))
+        say(_step("c1", "workspace_search", pattern="request_stop", path="C:/x" * 200))
+        say(_task("task_progress", "t1", "c1", usage={"total_tokens": 9000, "tool_uses": 1, "duration_ms": 700}))
+        say(_step("c2", "web_fetch", url="https://example.com"))
+        say({"type": "user", "parent_tool_use_id": "c1", "message": {"content": [{"type": "tool_result", "tool_use_id": "x", "content": "30 files of text"}]}})
+        say(_end("t2", "c2", "Nothing about Stop."))
+        say(_answer("c2", "[Subagent hand-back] Nothing about Stop."))
+        say(_end("t1", "c1", "In adapter.py:1481."))
+        say(_answer("c1", "[Subagent hand-back] In adapter.py:1481."))
+        say(_said("It is in adapter.py."))
+        say(_result("It is in adapter.py.", output_tokens=3))
+        assert stdin.closed
+
+    result = _steered_turn(helpers_on, monkeypatch, cli)
+    assert result.ok and result.reply_text == "It is in adapter.py."
+    assert [(b["type"], b.get("name")) for b in result.blocks] == [("text", None), ("tool_call", "Agent"), ("tool_call", "Agent")]
+    first, second = (b["helper"] for b in result.blocks[1:])
+    assert (first["task"], first["state"], first["answer"], first["model"]) == ("Find where Stop is handled", "done", "In adapter.py:1481.", "claude-haiku-5-5")
+    assert (first["steps"], first["tokens"], first["seconds"], first["now"]) == (2, 9100, 3.1, None)
+    assert [step["tool"] for step in first["trail"]] == ["workspace_search"] and len(first["trail"][0]["arguments"]["path"]) == 200
+    assert result.blocks[2]["result"] == {"ok": True, "data": "Nothing about Stop.", "hint": ""} and second["state"] == "done"
+    # Live: each start, step and end, and neither a tool row nor the chat's size counts them.
+    assert _told(helpers_on) == [("t1", "working"), ("t2", "working"), ("t1", "working"), ("t1", "working"), ("t2", "working"), ("t2", "done"), ("t1", "done")]
+    assert not any(e["type"] in ("tool", "tool_done") for e in helpers_on.events)
+    assert [e["tokens"] for e in helpers_on.events if e["type"] == "context_tokens"] == [400_000]
+    assert [e["text"] for e in helpers_on.events if "quick helper" in str(e.get("text"))] == [
+        "Working with 1 quick helper", "Working with 2 quick helpers", "Working with 1 quick helper"]
+    assert "30 files of text" not in json.dumps(helpers_on.events) + json.dumps(result.blocks)
+
+
+def test_the_persons_message_does_not_wait_for_the_helpers(helpers_on, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_sends(("c1", "Read everything")))
+        say(_start("t1", "c1", "Read everything"))
+        assert adapter.send_user_message("test", "s1", "what is 6 times 7?") is True
+        assert [line.get("request") for line in stdin.lines] == [None, {"subtype": "background_tasks"}]
+        say(_task("task_updated", "t1", patch={"is_backgrounded": True}))
+        say(_answer("c1", "Async agent launched successfully."))
+        say({"type": "user", "isReplay": True, "uuid": stdin.lines[0]["uuid"], "message": {"content": []}})
+        say(_said("42."))
+        say(_result("42.", output_tokens=1))
+        assert not stdin.closed  # the helper still works: the CLI wakes the agent when it is done
+        assert adapter.send_user_message("test", "s2", "thanks") is True
+        assert len(stdin.lines) == 3  # it is in the background already
+        say({"type": "user", "isReplay": True, "uuid": stdin.lines[2]["uuid"], "message": {"content": []}})
+        say(_end("t1", "c1", "All read."))
+        say(_INIT)
+        say(_said("It says all is well."))
+        say(_result("It says all is well.", output_tokens=4))
+        assert stdin.closed
+
+    result = _steered_turn(helpers_on, monkeypatch, cli)
+    assert result.ok and result.reply_text == "It says all is well."
+    assert [(b["type"], b.get("text")) for b in result.blocks] == [("tool_call", None), ("user", "what is 6 times 7?"), ("text", "42."), ("user", "thanks")]
+    assert result.blocks[0]["helper"]["state"] == "done" and result.blocks[0]["result"]["data"] == "All read."
+
+
+def test_a_message_sent_just_before_the_helper_started_does_not_wait_either(helpers_on, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_sends(("c1", "Read everything")))
+        assert adapter.send_user_message("test", "s1", "stop that") is True and len(stdin.lines) == 1
+        say(_start("t1", "c1", "Read everything"))
+        assert stdin.lines[1]["request"] == {"subtype": "background_tasks"}
+        say(_end("t1", "c1", "ok"))
+        say({"type": "user", "isReplay": True, "uuid": stdin.lines[0]["uuid"], "message": {"content": []}})
+        say(_result("ok"))
+
+    assert _steered_turn(helpers_on, monkeypatch, cli).ok
+
+
+def test_an_answer_followed_by_a_late_helper_report_stays_in_the_chat(helpers_on, monkeypatch):
+    # The helper ended while the agent wrote its answer: the CLI still wakes it, with stdin closed.
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_sends(("c1", "Look")))
+        say(_start("t1", "c1", "Look", background=True))
+        say(_answer("c1", "Async agent launched successfully."))
+        say(_said("First answer."))
+        say(_end("t1", "c1", "Found."))
+        say(_result("First answer.", output_tokens=1))
+        assert stdin.closed
+        say(_INIT)
+        say(_said("Second answer."))
+        say(_result("Second answer.", output_tokens=1))
+
+    result = _steered_turn(helpers_on, monkeypatch, cli)
+    assert result.reply_text == "Second answer."
+    assert [b.get("text") for b in result.blocks if b["type"] == "text"] == ["First answer."]
+
+
+def test_the_person_stops_one_helper_and_the_rest_goes_on(helpers_on, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say(_sends(("c1", "One"), ("c2", "Two")))
+        say(_start("t1", "c1", "One"))
+        say(_start("t2", "c2", "Two"))
+        assert adapter.stop_helper("test", "nobody") is False and adapter.stop_helper("other chat", "t2") is False
+        assert adapter.stop_helper("test", "t2") is True
+        assert [line["request"] for line in stdin.lines] == [{"subtype": "stop_task", "task_id": "t2"}]
+        say(_task("task_updated", "t2", patch={"status": "killed"}))
+        say(_task("task_notification", "t2", "c2", status="stopped", summary="Two"))
+        say(_answer("c2", "[Request interrupted by user for tool use]", error=True))
+        assert adapter.stop_helper("test", "t2") is False
+        say(_end("t1", "c1", "Found."))
+        say(_answer("c1", "[Subagent hand-back] Found."))
+        say(_result("Found.", output_tokens=1))
+
+    result = _steered_turn(helpers_on, monkeypatch, cli)
+    assert [(b["status"], b["helper"]["state"], b["helper"]["answer"]) for b in result.blocks] == [("success", "done", "Found."), ("cancelled", "stopped", "")]
+
+
+def test_a_start_the_app_refused_is_an_ordinary_call_with_the_reason(helpers_on, monkeypatch):
+    def cli(say, stdin, adapter):
+        say(_INIT)
+        say({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t0", "name": "mcp__uefn__ping", "input": {}}]}})
+        say(_sends(("c4", "A fourth one")))
+        say(_answer("c4", "Three quick helpers already work for this chat.", error=True))
+        say(_answer("t0", "pong"))
+        say(_result("ok"))
+
+    result = _steered_turn(helpers_on, monkeypatch, cli)
+    assert [(b["id"], b["status"], b["result"]["data"]) for b in result.blocks] == [
+        ("t0", "success", "pong"), ("c4", "error", "Three quick helpers already work for this chat.")]
+    assert "helper" not in result.blocks[1] and _told(helpers_on) == []
+    assert [e["type"] for e in helpers_on.events if e["type"].startswith("tool")] == ["tool", "tool_done", "tool", "tool_done"]
+
+
+def test_stop_ends_the_helpers_before_the_agent(helpers_on, monkeypatch):
+    try:
+        from backend.plugin_api import proc_exec
+    except ImportError:  # app older than backend.plugin_api
+        from backend.agent.coding_agents import proc_exec
+
+    def cli(say, stdin, adapter):
+        monkeypatch.setattr(proc_exec, "get_stdin_writer", lambda _conv: stdin)
+        say(_INIT)
+        say(_sends(("c1", "One")))
+        say(_start("t1", "c1", "One", background=True))
+        assert adapter.request_stop("test") is True
+        assert [line["request"] for line in stdin.lines] == [{"subtype": "stop_task", "task_id": "t1"}, {"subtype": "interrupt"}]
+        say({"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "s"})
+        assert stdin.closed
+
+    _steered_turn(helpers_on, monkeypatch, cli)
+    assert _told(helpers_on)[-1] == ("t1", "failed")  # the CLI never said how it ended
+
+
+def test_the_step_limit_and_a_failure_are_told_apart():
+    told = []
+    tracker = quick_helper.Tracker(told.append)
+    note = "NOTE: this agent stopped at its 2-turn limit before finishing. The text below is PARTIAL output; treat it as incomplete."
+    for task_id, end in (("t1", _end("t1", "c1", f"{note}\n\nOnly n1.", turn_limit={"turns": 2, "note": note})), ("t2", _end("t2", "c2", "API error", status="failed"))):
+        assert tracker.on_task("task_started", _start(task_id, f"c{task_id[1]}", "Look"))
+        assert tracker.on_task("task_notification", end)
+    assert [(h["state"], h["answer"]) for h in told if h["state"] != "working"] == [("partial", "Only n1."), ("failed", "API error")]
+    assert tracker.on_task("task_progress", _task("task_progress", "t1", "c1", usage={"total_tokens": 1})) and len(told) == 4  # over is over
+    assert not tracker.on_task("status", {"subtype": "status"}) and not tracker.on_message({"type": "assistant", "parent_tool_use_id": None})
+
+
+@pytest.mark.parametrize("prefs, chosen", [
+    ({}, (True, "haiku")), ({"quickHelpers": False}, (False, "haiku")), ({"quickHelperModel": "sonnet"}, (True, "sonnet")),
+    ({"quickHelperModel": "gone"}, (True, "haiku")), ({"quickHelpers": True, "quickHelperModel": "inherit"}, (True, "inherit")),
+])
+def test_the_settings_choose_the_helper(monkeypatch, prefs, chosen):
+    import frontend.ui_web.plugin_host_api as host_api
+
+    monkeypatch.setattr(host_api, "prefs_plugin_get", lambda _pid: dict(prefs))
+    assert quick_helper.chosen() == chosen
+
+
+def test_only_a_claude_code_it_was_checked_with_gets_helpers():
+    assert [quick_helper.new_enough(v) for v in ("2.1.357", "2.2.0", "3.0.0", "2.1.356", "1.9.999", "", "unknown")] == [True, True, True, False, False, False, False]

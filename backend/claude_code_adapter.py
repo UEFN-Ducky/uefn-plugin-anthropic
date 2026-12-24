@@ -33,7 +33,7 @@ except ImportError:  # app older than backend.plugin_api
         CodingAgentLaunchResult,
     )
 from .claude_auth import is_claude_logged_in, resolve_claude_bin
-from . import failover
+from . import failover, quick_helper
 try:
     from backend.plugin_api import finalize_cli_turn, truncate_tool_result
 except ImportError:  # app older than backend.plugin_api
@@ -456,9 +456,9 @@ def _claude_code_missing_status() -> str:
 
 
 # With Ducky's tools attached, Claude Code's own are off: every command, edit, search,
-# web call, picture and helper goes through Ducky (a terminal tab the person can watch
-# and stop, the change journal, chats they can open). ToolSearch stays: it loads Ducky's
-# deferred tools.
+# web call and picture goes through Ducky (a terminal tab the person can watch and stop,
+# the change journal). ToolSearch stays: it loads Ducky's deferred tools. The one other is
+# Agent, for the quick helpers the app shows (quick_helper.py).
 DUCKY_ONLY_TOOLS = "ToolSearch"
 # The same built-ins by name, for a Claude Code too old for --tools.
 NATIVE_TOOLS_DENY = (
@@ -502,6 +502,7 @@ def build_claude_argv(
     prompt_via_stdin: bool = False,
     read_only: bool = False,
     auto_compact_window: int = 0,
+    helper_file: str = "",
 ) -> list[str]:
     """Argv for one streaming turn (unit-testable, no side effects).
 
@@ -517,14 +518,15 @@ def build_claude_argv(
     if mcp_config_path:
         argv.extend(["--mcp-config", mcp_config_path, "--strict-mcp-config"])
         # The injected `uefn` bridge is pre-approved: the user picked this agent.
-        argv.extend(["--allowedTools", "mcp__uefn"])
-        argv.extend(["--tools", DUCKY_ONLY_TOOLS])
+        argv.extend(["--allowedTools", "mcp__uefn" + (f",mcp__{quick_helper.SERVER}" if helper_file else "")])
+        argv.extend(["--tools", DUCKY_ONLY_TOOLS + (",Agent" if helper_file else "")])
         if _core_has_permission_prompt():
             argv.extend(["--permission-prompt-tool", _PERMISSION_PROMPT_TOOL])
     mode = "plan" if read_only else (permission_mode if permission_mode in _PERMISSION_MODES else "acceptEdits")
     argv.extend(["--permission-mode", mode])
-    if read_only:
-        argv.extend(["--disallowedTools", "Edit,Write,NotebookEdit,Bash,ExitPlanMode"])
+    denied = [*(["Edit,Write,NotebookEdit,Bash,ExitPlanMode"] if read_only else []), *([quick_helper.DENY] if helper_file else [])]
+    if denied:
+        argv.extend(["--disallowedTools", ",".join(denied)])
     # Attachment folders and every added project except cwd. Claude Code has no
     # --image flag; --add-dir is how its Read tool opens those paths.
     for directory in image_dirs or []:
@@ -548,6 +550,10 @@ def build_claude_argv(
     settings: dict[str, Any] = {"showThinkingSummaries": True}
     if auto_compact_window > 0:
         settings["autoCompactWindow"] = int(auto_compact_window)
+    if helper_file:
+        # Claude asks before each start, in every permission mode: the app answers how many may work at once.
+        settings["permissions"] = {"ask": ["Agent"]}
+        argv.extend(["--agents", helper_file])
     argv.extend(["--settings", json.dumps(settings)])
     extra = (extra_args or "").strip()
     if "--thinking-display" not in extra:
@@ -613,14 +619,38 @@ def auto_compact_window() -> int:
     return int(old) if old.isdigit() and int(old) > 0 else DEFAULT_AUTO_COMPACT_WINDOW
 
 
-def claude_env(env: dict[str, str]) -> dict[str, str]:
+def claude_env(env: dict[str, str], *, helpers: bool = False) -> dict[str, str]:
     """Process env for one Claude Code turn. A value the user set in their own env wins."""
-    out = {**env, "MCP_TIMEOUT": "60000"}
+    out = {**env, "MCP_TIMEOUT": "60000", **(quick_helper.ENV if helpers else {})}
     # Auto tool search inlines every MCP schema while they fit a share of the window:
     # all of Ducky's tools, every turn, on 1M-context models. Always defer them.
     if "ENABLE_TOOL_SEARCH" not in os.environ:
         out.setdefault("ENABLE_TOOL_SEARCH", "true")
     return out
+
+
+# An app that shows a chat's helpers can also stop one.
+_APP_SHOWS_HELPERS = hasattr(_proc_exec, "stop_helper")
+# Claude Code's path -> its version, as detect() last read it (before every turn).
+_VERSIONS: dict[str, str] = {}
+
+
+def _helper_file(binary: str, mcp_config_path: str) -> str:
+    """The quick helper this turn's agent may send, for ``--agents``. "" = none: switched off, or an
+    app or a Claude Code that can't show one, ask about it and stop it."""
+    if not _APP_SHOWS_HELPERS or not _core_has_permission_prompt():
+        return ""
+    on, model = quick_helper.chosen()
+    if not on:
+        return ""
+    from .cli_update import read_cli_version
+
+    if not quick_helper.new_enough(_VERSIONS.get(binary) or read_cli_version(binary)):
+        return ""
+    try:
+        return quick_helper.write_definition(mcp_config_path, model)
+    except Exception:
+        return ""  # an agent without helpers beats no agent
 
 
 def _switch_text(from_account: str, to_account: str) -> str:
@@ -716,7 +746,7 @@ def _compact_cold_session(argv: list[str], *, cwd: str, env: dict[str, str], con
           "text": "Compacting this chat first, as the agent chose at its context checkpoint (about a minute)"})
     state = _StreamState(conv_id, run_id, lambda _event: None)
     proc = run_streaming_process(
-        argv=argv, cwd=cwd, env_extra=claude_env(env), conv_id=conv_id, on_line=state.on_line,
+        argv=argv, cwd=cwd, env_extra=claude_env(env, helpers="--agents" in argv), conv_id=conv_id, on_line=state.on_line,
         timeout_s=_COMPACT_TIMEOUT_S, cancel=cancel, stdin_data=_stream_json_user_line("/compact"),
     )
     if proc.returncode != 0 or proc.cancelled or proc.timed_out or state.is_error:
@@ -886,6 +916,11 @@ class _StreamState:
         self._stopping = False
         # Guards the three above against the result that closes stdin.
         self._stdin_lock = threading.Lock()
+        # The turn's quick helpers. The agent's call that starts one is held until its helper
+        # started (then this block shows it) or the app refused it (then it is an ordinary call).
+        self.helpers = quick_helper.Tracker(self._on_helper)
+        self._agent_calls: dict[str, dict[str, Any]] = {}
+        self._helper_blocks: dict[str, dict[str, Any]] = {}
 
     def attach_stdin(self, writer: Any) -> None:
         self.stdin_writer = writer
@@ -913,9 +948,23 @@ class _StreamState:
             message_id = str(uuid.uuid4())
             self._unread[message_id] = (steer_id, text)
             if writer.write_line(_stream_json_user_line(text, message_id)):
+                self._let_the_agent_read()
                 return True
             self._unread.pop(message_id, None)
             return False
+
+    def _let_the_agent_read(self) -> None:
+        """An agent that waits for its helpers reads nothing: they go on in the background, so the
+        person's message is read now, and the CLI wakes the agent when each is done. Under the lock."""
+        if self._unread and self.stdin_writer is not None and self.helpers.waited_for():
+            self.stdin_writer.write_line(_control_line({"subtype": "background_tasks"}))
+
+    def stop_helpers(self, helper_id: str = "") -> bool:
+        """End one working helper (or, without an id, all): at once, and nothing else stops."""
+        writer, ids = self.stdin_writer, [hid for hid in self.helpers.working() if helper_id in ("", hid)]
+        if writer is None or not ids:
+            return False
+        return all([writer.write_line(_control_line({"subtype": "stop_task", "task_id": hid})) for hid in ids])
 
     def take_back_messages(self) -> list[str]:
         """Stop: the ids of the messages Claude has not read, which must not start work any more."""
@@ -1089,8 +1138,55 @@ class _StreamState:
                 self._push_tool_done(tool_id, failed=held[0], result_text=held[1])
                 self._shown_tool = None
 
+    # ── quick helpers ───────────────────────────────────────────────────
+
+    def _on_helper(self, helper: dict[str, Any]) -> None:
+        """A helper started, made a step or ended: its row in the chat and its block in the saved turn."""
+        block = self._helper_blocks.get(helper["call_id"])
+        started, over = block is None, helper["state"] != "working"
+        if block is None:
+            self.flush_stream()
+            self._flush_segments()
+            block = {
+                "type": "tool_call", "id": helper["call_id"], "name": "Agent",
+                "arguments": {"description": helper["task"], "prompt": helper["prompt"]},
+                "started": helper["started"], "duration_ms": 0, "status": "pending",
+                "result": {"ok": False, "data": "", "hint": ""},
+            }
+            self._helper_blocks[helper["call_id"]] = block
+            self.blocks.append(block)
+        if over:
+            ok = helper["state"] in ("done", "partial")
+            block["status"] = "success" if ok else "cancelled" if helper["state"] == "stopped" else "error"
+            block["duration_ms"] = int(helper["seconds"] * 1000)
+            block["result"] = {"ok": ok, "data": helper["answer"], "hint": ""}
+        block["helper"] = helper
+        self._emit({"type": "helper", "helper": helper, "tool": {
+            "id": block["id"], "name": block["name"], "arguments": block["arguments"], "status": block["status"],
+            "durationMs": block["duration_ms"], "result": block["result"]["data"], "hint": ""}})
+        if started or over:
+            self._helper_status()
+
+    def _helper_status(self) -> None:
+        count = len(self.helpers.working())
+        if count:
+            self._emit({"type": "status", "text": f"Working with {count} quick helper{'s' if count > 1 else ''}", "waiting": "tool"})
+
+    def _end_agent_call(self, tool_id: str, *, failed: bool, result_text: str) -> None:
+        """The answer to a call that starts a helper. A helper that started tells its own end."""
+        call = self._agent_calls.pop(tool_id)
+        if tool_id in self._helper_blocks:
+            return
+        self._tools[tool_id] = call
+        if self._shown_tool is None:
+            self._push_tool_start(tool_id)
+        else:
+            self._tool_queue.append(tool_id)
+        self._resolve_tool(tool_id, failed=failed, result_text=result_text)
+
     def finish_unresolved_tools(self, *, cancelled: bool) -> None:
         """Turn ended with chips still open — close them so nothing spins forever."""
+        self.helpers.end_all("stopped" if cancelled else "failed")
         note = "Cancelled before the tool finished." if cancelled else "Turn ended before the tool reported a result."
         leftovers = ([self._shown_tool] if self._shown_tool else []) + list(self._tool_queue)
         self._tool_queue = []
@@ -1144,7 +1240,14 @@ class _StreamState:
             self.saw_model_work = True
         if kind == "system":
             subtype = str(data.get("subtype") or "")
+            if self.helpers.on_task(subtype, data):
+                if subtype == "task_started":
+                    with self._stdin_lock:
+                        self._let_the_agent_read()  # a message came in just before
+                return
             if subtype == "init":
+                if self.usage:
+                    self._keep_answer()  # the CLI goes on after an answer: a helper reported back
                 model = str(data.get("model") or self.model or "").strip()
                 if self.require_ducky:
                     servers = data.get("mcp_servers")
@@ -1174,6 +1277,8 @@ class _StreamState:
                     self._emit({"type": "text_delta", "text": note})
             return
         if self.require_ducky and (not self.ducky_connected or self.ducky_connection_failed) and kind != "result":
+            return
+        if self.helpers.on_message(data):
             return
         if kind == "stream_event":
             self._on_stream_event(data.get("event") or {})
@@ -1254,12 +1359,16 @@ class _StreamState:
                 # This message's narration precedes its tool calls in the stream.
                 self._flush_segments()
                 tid = str(block.get("id") or "") or f"tool-{len(self._tools)}"
-                self._tools[tid] = {
+                call = {
                     "name": str(block.get("name") or "tool"),
                     "arguments": block.get("input") if isinstance(block.get("input"), dict) else {},
                     "started_at": time.monotonic(),
                     "started_wall": time.time(),
                 }
+                if call["name"] in ("Agent", "Task"):
+                    self._agent_calls[tid] = call
+                    continue
+                self._tools[tid] = call
                 if self._shown_tool is None:
                     self._push_tool_start(tid)
                 else:
@@ -1273,6 +1382,9 @@ class _StreamState:
             if not isinstance(block, dict) or block.get("type") != "tool_result":
                 continue
             tid = str(block.get("tool_use_id") or "")
+            if tid in self._agent_calls:
+                self._end_agent_call(tid, failed=bool(block.get("is_error")), result_text=_tool_result_to_text(block.get("content")))
+                continue
             if not tid or tid not in self._tools:
                 continue
             self._resolve_tool(
@@ -1343,6 +1455,13 @@ class _StreamState:
                         best = max(best, int(value))
         return best or None
 
+    def _keep_answer(self) -> None:
+        """The CLI goes on in this run: the answer it just gave stays in the chat."""
+        if not self._seg_text and self.final_text:
+            self._seg_text.append(self.final_text)
+        self._flush_segments()
+        self.final_text = ""
+
     def _on_result(self, data: dict[str, Any]) -> None:
         # The CLI exits only on stdin EOF once its result is out: close it even if parsing fails.
         # ponytail: no 5 s fallback timer, close() always marks the writer closed; core closes on exit/cancel.
@@ -1355,15 +1474,14 @@ class _StreamState:
                 for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "num_turns"):
                     self.usage[key] += before[key]
             with self._stdin_lock:
-                goes_on = bool(self._unread) and not self.is_error and not self._stopping
+                goes_on = bool(self._unread or self.helpers.working()) and not self.is_error and not self._stopping
                 if not goes_on:
                     self.takes_messages = False
             if goes_on:
-                # A message came in during the answer: the CLI answers it next, in this same run.
-                if not self._seg_text and self.final_text:
-                    self._seg_text.append(self.final_text)
-                self._flush_segments()
-                self.final_text = ""
+                # A message came in during the answer, or a helper still works in the background:
+                # the CLI answers it next, in this same run.
+                self._keep_answer()
+                self._helper_status()
             elif not self.is_error:
                 # The reply is whole here, but the turn ends only when the CLI has exited
                 # (seconds later, after stdin closes): say so instead of leaving the last
@@ -1371,6 +1489,7 @@ class _StreamState:
                 self._emit({"type": "status", "text": "Finishing up"})
         finally:
             if not goes_on:
+                self.stop_helpers()  # after an error the CLI would first wait for them
                 self.close_stdin()
 
     def _parse_result(self, data: dict[str, Any]) -> None:
@@ -1497,7 +1616,14 @@ class ClaudeCodeAdapter:
         for message_id in state.take_back_messages() if state is not None else ():
             # Else the CLI starts on a message it still holds right after the interrupt.
             writer.write_line(_control_line({"subtype": "cancel_async_message", "message_uuid": message_id}))
+        if state is not None:
+            state.stop_helpers()  # the interrupt ends the agent, not a helper in the background
         return writer.write_line(_control_line({"subtype": "interrupt"}))
+
+    def stop_helper(self, conv_id: str, helper_id: str) -> bool:
+        """The person stopped one quick helper: the agent hears it and goes on."""
+        state = _LIVE.get(conv_id)
+        return state is not None and bool(helper_id) and state.stop_helpers(helper_id)
 
     def send_user_message(self, conv_id: str, steer_id: str, text: str) -> bool:
         """The person wrote mid-turn: a real user message for the running turn, which answers with
@@ -1517,7 +1643,7 @@ class ClaudeCodeAdapter:
             from .cli_update import read_cli_version, status_text
 
             logged_in = is_claude_logged_in(override or path)
-            ver = read_cli_version(path)
+            ver = _VERSIONS[path] = read_cli_version(path)
             extra = status_text()
             status = f"Found: {path}"
             if ver:
@@ -1651,6 +1777,9 @@ class ClaudeCodeAdapter:
         except ImportError:  # app older than backend.plugin_api
             from backend.agent.coding_agents.mcp_inject import write_prompt_file
 
+        helper_file = _helper_file(binary, mcp_config_path)
+        if helper_file:
+            system_prompt = f"{(system_prompt or '').rstrip()}\n\n{quick_helper.RULE}".lstrip()
         sys_path = (
             write_prompt_file(system_prompt, conv_id=f"{conv_id}-sys")
             if (system_prompt or "").strip()
@@ -1671,6 +1800,7 @@ class ClaudeCodeAdapter:
                 read_only=mode in ("ask", "plan"),
                 image_dirs=image_dirs,
                 auto_compact_window=capped_compact_window(auto_compact_window(), _MODEL_WINDOWS.get(model_id, 0)),
+                helper_file=helper_file,
             )
             # Core picked the account (its CLAUDE_CONFIG_DIR is in env): the picked one, or the
             # next while that one is at its plan limit.
@@ -1721,7 +1851,7 @@ class ClaudeCodeAdapter:
                 attempts += 1
                 attempt_started = time.monotonic()
                 proc = run_streaming_process(
-                    argv=argv, cwd=cwd, env_extra=claude_env(run_env), conv_id=conv_id,
+                    argv=argv, cwd=cwd, env_extra=claude_env(run_env, helpers=bool(helper_file)), conv_id=conv_id,
                     on_line=state.on_line, timeout_s=timeout_s, cancel=cancel,
                     stdin_data=stdin_data, **stdin_kw,
                 )
@@ -1902,8 +2032,9 @@ class ClaudeCodeAdapter:
                 updated = True
         finally:
             _LIVE.pop(conv_id, None)
-            if sys_path is not None:
-                try:
-                    sys_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            for path in (sys_path, Path(helper_file) if helper_file else None):
+                if path is not None:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass

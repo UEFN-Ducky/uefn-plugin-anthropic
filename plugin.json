@@ -1,7 +1,7 @@
 {
   "id": "anthropic",
   "kind": "plugin",
-  "version": "1.0.85",
+  "version": "1.0.86",
   "label": "Anthropic",
   "description": "Anthropic API key + Claude Code coding agent for Settings \u2192 LLMs. Install from Store \u2192 Gateways, then enable to show Anthropic under Providers & Keys and Claude Code under Coding Agents.",
   "min_app_version": "1.2.380",
@@ -68,6 +68,34 @@
               { "value": "500000", "label": "500K tokens" },
               { "value": "700000", "label": "700K tokens" },
               { "value": "950000", "label": "950K tokens" }
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "LLMs",
+        "id": "quick-helpers",
+        "title": "Claude Code: quick helpers",
+        "description": "Small agents a Claude Code chat sends to look something up. They only read, at most three work for a chat at once, and you see each one in the chat and the sidebar.",
+        "order": 81,
+        "properties": [
+          {
+            "id": "quickHelpers",
+            "type": "boolean",
+            "default": true,
+            "label": "Let Claude Code send quick helpers",
+            "description": "What a helper reads stays out of the chat, so long chats stay smaller. Off: the agent looks everything up itself."
+          },
+          {
+            "id": "quickHelperModel",
+            "type": "select",
+            "default": "haiku",
+            "label": "Quick helpers run on",
+            "description": "Helpers use the same Claude account as the chat.",
+            "options": [
+              { "value": "haiku", "label": "Haiku (small, uses the least)" },
+              { "value": "sonnet", "label": "Sonnet" },
+              { "value": "inherit", "label": "The chat's own model" }
             ]
           }
         ]
