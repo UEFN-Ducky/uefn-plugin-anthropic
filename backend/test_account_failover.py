@@ -322,7 +322,7 @@ def launch(tmp_path, monkeypatch, accounts):
 
     def run(session=""):
         # Core's runner picks the account and adds its env before launch.
-        env = {"MOCK_ENV": "kept", **accounts.core.coding_agent_account_env(AGENT)}
+        env = {"MOCK_ENV": "kept", **accounts.core.coding_agent_account_env(AGENT, kwargs["conv_id"])}
         return a.ClaudeCodeAdapter().launch(**dict(kwargs, session_id=session, env=env))
 
     return types.SimpleNamespace(run=run, calls=calls, events=events, script=script)
@@ -374,6 +374,35 @@ def test_first_two_full_turn_runs_on_the_third(accounts, launch):
     assert launch.run().ok
     assert launch.calls[0]["env_extra"]["CLAUDE_CONFIG_DIR"] == str(work_dir)
     assert "Account 1 is at its limit — continuing on Work…" in _texts(launch)
+
+
+def test_a_chats_own_pick_is_not_called_a_limit(accounts, launch):
+    home, home_dir = accounts.add("Home")
+    accounts.core.set_chat_account(AGENT, "test", home)  # the default stays Account 1, with room
+    launch.script[:] = [ok_turn]
+    assert launch.run().ok
+    assert launch.calls[0]["env_extra"]["CLAUDE_CONFIG_DIR"] == str(home_dir)
+    assert not any("at its limit" in t for t in _texts(launch))
+
+
+def test_a_full_chat_pick_moves_on_from_that_pick(accounts, launch):
+    home, _ = accounts.add("Home")
+    _, work_dir = accounts.add("Work")
+    accounts.core.set_chat_account(AGENT, "test", home)
+    launch.script[:] = [limit_turn, ok_turn]
+    assert launch.run().ok
+    assert launch.calls[1]["env_extra"]["CLAUDE_CONFIG_DIR"] == str(work_dir)  # next after Home, not the default
+    assert [t for t in _texts(launch) if "at its limit" in t] == ["Home is at its limit — continuing on Work…"]
+
+
+def test_a_full_chat_pick_stays_put_with_auto_switch_off(accounts, launch):
+    home, _ = accounts.add("Home")
+    accounts.core.set_chat_account(AGENT, "test", home)
+    accounts.core.set_auto_switch(AGENT, False)
+    launch.script[:] = [limit_turn]
+    assert not launch.run().ok
+    assert len(launch.calls) == 1
+    assert not any("at its limit" in t for t in _texts(launch))
 
 
 def test_limit_replays_once_on_the_next_account(accounts, launch):

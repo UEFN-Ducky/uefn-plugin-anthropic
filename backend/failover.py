@@ -54,9 +54,10 @@ def current_account() -> str:
         return "default"
 
 
-def picked_account() -> str:
+def picked_account(conv_id: str = "") -> str:
+    """The account this chat picked, else the default for new chats."""
     try:
-        return _core().active_account(AGENT)
+        return _core().chat_account(AGENT, conv_id) or _core().active_account(AGENT)
     except Exception:
         return "default"
 
@@ -137,11 +138,11 @@ def report_limit(account: str, reset_at: float | None = None) -> None:
         pass
 
 
-def next_account(account: str) -> tuple[str | None, dict[str, str]]:
-    """Core's next pick after ``account`` filled up, with its launch env; (None, {}) when it is
-    ``account``, or full too (auto-switch off, or every account is at its limit)."""
+def next_account(account: str, conv_id: str = "") -> tuple[str | None, dict[str, str]]:
+    """Core's next pick for this chat after ``account`` filled up, with its launch env; (None, {})
+    when it is ``account``, or full too (auto-switch off, or every account is at its limit)."""
     try:
-        env = _core().coding_agent_account_env(AGENT)
+        env = _core().coding_agent_account_env(AGENT, conv_id)
         other = _core().current_account(AGENT)
         if other == account or _core().exhausted_until(AGENT, other):
             return None, {}

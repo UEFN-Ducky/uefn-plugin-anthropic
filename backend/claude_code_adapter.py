@@ -1679,7 +1679,7 @@ class ClaudeCodeAdapter:
             run_env = env
             if accounts_on:
                 failover.gather_session(session_id, failover.config_dir(account))
-                picked = failover.picked_account()
+                picked = failover.picked_account(conv_id)
                 if account != picked:
                     push({"type": "status", "text": _switch_text(picked, account), "conv_id": conv_id, "run_id": run_id})
             switched_account = False
@@ -1800,7 +1800,7 @@ class ClaudeCodeAdapter:
                 if (not terminal and not cancelled() and (not result.ok or quiet)
                         and failover.is_usage_limit_error(*texts) and accounts_on):
                     failover.report_limit(account, failover.limit_reset_epoch(*texts))
-                    other, other_env = (None, {}) if switched_account else failover.next_account(account)
+                    other, other_env = (None, {}) if switched_account else failover.next_account(account, conv_id)
                     if other and quiet:
                         # Nothing ran yet: replay the same turn once, on core's next account.
                         if session_id:
