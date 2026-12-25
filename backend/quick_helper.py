@@ -34,7 +34,8 @@ TOOLS = (
     "project_memory_list", "project_memory_get", "search_verse_digest", "get_verse_api", "web_search", "web_fetch",
     "web_github",
 )
-MODELS = ("haiku", "sonnet", "inherit")
+# The choices of `quickHelperModel` in plugin.json; the first one is the default.
+MODELS = ("haiku", "sonnet", "opus", "fable", "inherit")
 MAX_STEPS = 20
 # Claude Code's own helpers (Explore, general-purpose, ...) stay off, and so does a copy of the agent itself.
 ENV = {"CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS": "1"}
