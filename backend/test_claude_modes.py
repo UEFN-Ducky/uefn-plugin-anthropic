@@ -1607,6 +1607,7 @@ def test_the_step_limit_and_a_failure_are_told_apart():
     ({}, (True, "haiku")), ({"quickHelpers": False}, (False, "haiku")), ({"quickHelperModel": "sonnet"}, (True, "sonnet")),
     ({"quickHelperModel": "gone"}, (True, "haiku")), ({"quickHelpers": True, "quickHelperModel": "inherit"}, (True, "inherit")),
     ({"quickHelperModel": "opus"}, (True, "opus")), ({"quickHelperModel": "fable"}, (True, "fable")),
+    ({"quickHelperModel": "claude-sonnet-5-5"}, (True, "claude-sonnet-5-5")),
 ])
 def test_the_settings_choose_the_helper(monkeypatch, prefs, chosen):
     import frontend.ui_web.plugin_host_api as host_api
@@ -1620,9 +1621,10 @@ def test_settings_offer_exactly_the_models_a_helper_can_run_on():
     (setting,) = [p for section in sections for p in section["properties"] if p["id"] == "quickHelperModel"]
     assert tuple(option["value"] for option in setting["options"]) == quick_helper.MODELS
     assert setting["default"] == quick_helper.MODELS[0]
+    assert setting["options_agent"] == "claude_code"
 
 
-@pytest.mark.parametrize("model", ["sonnet", "opus", "fable", "inherit"])
+@pytest.mark.parametrize("model", ["sonnet", "opus", "fable", "inherit", "claude-sonnet-5-5"])
 def test_the_picked_model_reaches_claude_code(tmp_path, model):
     config = tmp_path / "mcp.json"
     config.write_text('{"mcpServers":{"uefn":{"type":"http","url":"http://127.0.0.1/mcp/r"}}}', encoding="utf-8")

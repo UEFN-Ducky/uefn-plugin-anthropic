@@ -34,7 +34,8 @@ TOOLS = (
     "project_memory_list", "project_memory_get", "search_verse_digest", "get_verse_api", "web_search", "web_fetch",
     "web_github",
 )
-# The choices of `quickHelperModel` in plugin.json; the first one is the default.
+# The fixed choices of `quickHelperModel` in plugin.json (a family's name is its newest model); the first
+# one is the default. The app lists every exact model id beside them (`options_agent`).
 MODELS = ("haiku", "sonnet", "opus", "fable", "inherit")
 MAX_STEPS = 20
 # Claude Code's own helpers (Explore, general-purpose, ...) stay off, and so does a copy of the agent itself.
@@ -84,7 +85,7 @@ def chosen() -> tuple[bool, str]:
     except Exception:
         prefs = {}
     model = str(prefs.get("quickHelperModel") or "")
-    return prefs.get("quickHelpers") is not False, model if model in MODELS else MODELS[0]
+    return prefs.get("quickHelpers") is not False, model if model in MODELS or model.startswith("claude-") else MODELS[0]
 
 
 def new_enough(version: str) -> bool:
